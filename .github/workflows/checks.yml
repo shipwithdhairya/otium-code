@@ -19,5 +19,5 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build:web
-      - run: cargo test --lib tests::
+      - run: 'cargo test --lib tests::'
         working-directory: src-tauri
