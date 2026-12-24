@@ -9,6 +9,8 @@ A Windows app that picks up your Jira tickets, works on them with your own Claud
 
 ### [⬇ Download for Windows](https://github.com/shipwithdhairya/otium-code/releases/latest/download/Otium-Code-Setup.exe)
 
+> **Only download Otium Code from this page.** Copies from anywhere else aren't from us and may not be safe.
+
 Windows 10 or 11, 64-bit · [All versions](https://github.com/shipwithdhairya/otium-code/releases)
 
 <img src="docs/images/planner.png" width="860" alt="The Planner, with a ticket running, one waiting for review and more up next">
