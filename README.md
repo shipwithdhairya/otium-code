@@ -34,8 +34,10 @@ Windows 10 or 11, 64-bit · [All versions](https://github.com/shipwithdhairya/ot
 2. [Download the installer](https://github.com/shipwithdhairya/otium-code/releases/latest/download/Otium-Code-Setup.exe) and run it.
 3. Follow *Set Up* in the app: sign in, connect Jira, add your repositories.
 
-The installer isn't code-signed yet, so Windows may say it protected your PC. Compare the file's SHA-256 with the one on the
-[release page](https://github.com/shipwithdhairya/otium-code/releases/latest) (`Get-FileHash Otium-Code-Setup.exe`), then choose *More info* → *Run anyway*.
+**Windows may show a warning** because the app is new and not signed yet. Click **More info**, then **Run anyway**.
+
+Want to check your download first? Run `Get-FileHash Otium-Code-Setup.exe` in PowerShell, in the folder you downloaded it to.
+The code should match the one on the [release page](https://github.com/shipwithdhairya/otium-code/releases/latest).
 
 ## Your data
 
