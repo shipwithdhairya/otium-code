@@ -1,0 +1,44 @@
+# Built files
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.exe
+release/
+*.msi
+*.tsbuildinfo
+
+# Never publish: keys, tokens, data
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.db
+*.db-wal
+*.db-shm
+src-tauri/release.json
+.private-words
+
+# Demo and marketing files
+scripts/demo/
+*.pdf
+*.mp4
+*.mov
+*.webm
+*.gif
+*.pptx
+
+# Local tools and leftovers
+.claude/
+.vscode/
+.idea/
+graphify-out/
+__pycache__/
+*.pyc
+*.log
+*.tmp
+Thumbs.db
+Desktop.ini
+.DS_Store
