@@ -26,6 +26,7 @@ const paths: Record<string, ReactNode> = {
   up: <path d="m18 15-6-6-6 6" />,
   down: <path d="m6 9 6 6 6-6" />,
   check: <path d="M20 6 9 17l-5-5" />,
+  full: <path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7" />,
   x: <path d="M18 6 6 18M6 6l12 12" />,
   git: <><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="9" r="2.5" /><path d="M6 8.5v7M18 11.5c0 4-6 3-11 5" /></>,
   bot: <><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 4v4M9 14h.01M15 14h.01" /></>,

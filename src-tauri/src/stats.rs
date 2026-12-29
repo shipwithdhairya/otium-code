@@ -37,7 +37,7 @@ pub fn results(days: i64) -> Value {
             else if jobs.last().is_some_and(|j| s(j, "status") == "failed") { "failed" } else { "done" };
         if !recent && ["merged", "failed", "done"].contains(&state) { continue; }
         rows.push(json!({ "recent": recent, "pipeline_id": pid, "issue_key": issue, "title": jobs[0]["title"], "url": jobs[0]["url"], "state": state, "last": last, "started": started, "merged_at": merged_at,
-            "time_to_merge": merged_at.zip(started).map(|(m, t)| (m - t).max(0)), "worked": worked, "review_rounds": is("pr_comment") + is("review_feedback") + is("jira_comment"), "build_fixes": is("build_failed"),
+            "time_to_merge": merged_at.zip(started).map(|(m, t)| (m - t).max(0)), "worked": worked, "review_rounds": is("pr_comment") + is("review_feedback") + is("jira_comment") + is("comments"), "build_fixes": is("build_failed"),
             "conflicts": is("merge_update"), "failures": jobs.iter().filter(|j| s(j, "status") == "failed").count(), "cost": u.map(|u| u["cost"].clone()), "out_tokens": u.map(|u| u["out_tokens"].clone()), "in_tokens": u.map(|u| u["in_tokens"].clone()),
             "thread_id": w["thread_id"], "prs": db::all("SELECT t.pr_id, t.pr_url, t.state, t.created_at, r.label AS repo FROM ticket_prs t LEFT JOIN repos r ON r.id = t.repo_id WHERE t.pipeline_id = ?1 AND t.issue_key = ?2 ORDER BY t.created_at IS NULL, t.created_at, CAST(t.pr_id AS INTEGER)", &[&pid, &issue]) }));
     }

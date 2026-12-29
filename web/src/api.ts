@@ -97,6 +97,8 @@ export interface Job {
   priority?: string | null; priority_rank?: number | null; base_branch?: string | null;
   /** What a running job is busy with, e.g. a repo's checks before a push. */
   note?: string | null;
+  /** The tool a running job's agent used last. */
+  step?: { name: string; input: any } | null;
 }
 export interface PullRequest {
   key: string; pipeline_id: string | null; project: string | null; issue_key: string; title: string; repo_id: string; repo: string | null; base: string | null; branch: string | null;

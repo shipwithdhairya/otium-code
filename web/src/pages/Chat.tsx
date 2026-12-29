@@ -4,6 +4,7 @@ import { CloudPicker } from './Connections';
 import { clickable, Icon, act, providerColor, FolderInput, usageName, cap, modelName } from '../components/ui';
 import { Markdown } from '../components/markdown';
 import { navigate } from '../App';
+import { MAX_PANES, focused, shown } from '../panes';
 import { useTable, TableBar, Pager, NoMatches } from '../components/table';
 
 /** A bare family name lets Claude pick the version; the full ids pin one. */
@@ -65,7 +66,7 @@ function toolSummary(input: any): string {
   return input.command ?? input.pattern ?? input.query ?? input.jql ?? input.cql ?? input.issue_key ?? input.key ?? input.title ?? input.url ?? input.description ?? '';
 }
 /** Bash → Shell, mcp__agentdeck__jira_get_issue → Jira Get Issue, a graphify command → Code Graph. */
-function toolName(name: string, input: any): string {
+export function toolName(name: string, input: any): string {
   const cmd = typeof input?.command === 'string' ? input.command.trim() : '';
   if (/^graphify\b/.test(cmd)) return 'Code Graph';
   if (/(^|\s)(pytest|npm (run )?test|cargo test|jest|vitest)\b/.test(cmd)) return 'Tests';
@@ -148,17 +149,25 @@ function MessageView({ m, accounts }: { m: Message; accounts: Map<string, AiAcco
   return <Markdown className="msg-assistant" text={c.text} />;
 }
 
+/** What an agent's step does, on one line, e.g. "Edit …\\src\\labels\\address.ts". */
+export const stepText = (name: string, input: any) => `${toolName(name, input)} ${toolSummary(input)}`.trim();
+
 function threadStatus(t: Thread): { cls: string; text: string } {
   if (t.status === 'running') return { cls: 'running', text: '● Running' };
   if (t.resume_at && t.resume_at > Date.now()) return { cls: 'waiting', text: `Resumes at ${clock(t.resume_at)}` };
   return { cls: 'idle', text: timeAgo(t.updated_at) };
 }
 
-function ThreadItem({ t, active }: { t: Thread; active: boolean }) {
+type Dragging = { drag: string | null; setDrag: (id: string | null) => void; beside?: (id: string) => void };
+function ThreadItem({ t, active, drag, setDrag, beside }: { t: Thread; active: boolean } & Dragging) {
   const { key, rest } = splitKey(t.title);
   const st = threadStatus(t);
+  const keys = clickable(() => navigate('chat', t.id));
   return (
-    <div className={`thread-item ${active ? 'active' : ''}`} {...clickable(() => navigate('chat', t.id))}>
+    <div className={`thread-item ${active ? 'active' : ''} ${drag === t.id ? 'dragging' : ''}`} {...keys} title={beside && !active ? 'Drag it to the right to open it beside the others' : undefined}
+      onClick={(e) => (beside && e.ctrlKey ? beside(t.id) : keys.onClick())}
+      onKeyDown={(e) => { if (beside && e.ctrlKey && e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); beside(t.id); } else keys.onKeyDown(e); }}
+      draggable={!active} onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', t.id); setTimeout(() => setDrag(t.id)); }} onDragEnd={() => setDrag(null)}>
       {key ? (
         <>
           <div className="row" style={{ gap: 8 }}><span className="key">{key}</span><span className={`st ${st.cls}`}>{st.text}</span></div>
@@ -175,7 +184,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   return <><dt>{label}</dt><dd>{children}</dd></>;
 }
 
-const JOB_KIND: Record<string, string> = { jira_issue: 'Jira Ticket', jira_comment: 'Jira Comments', pr_comment: 'PR Comments', confluence_task: 'Confluence Task' };
+const JOB_KIND: Record<string, string> = { jira_issue: 'Jira Ticket', jira_comment: 'Jira Comments', pr_comment: 'PR Comments', comments: 'Jira and PR Comments', confluence_task: 'Confluence Task' };
 
 function Details({ thread, acc, accounts, clouds, job }: { thread: Thread; acc?: AiAccount; accounts: AiAccount[]; clouds: CloudAccount[]; job?: Job }) {
   const { key } = splitKey(thread.title);
@@ -218,16 +227,15 @@ function Details({ thread, acc, accounts, clouds, job }: { thread: Thread; acc?:
   );
 }
 
-export default function Chat({ threadId }: { threadId?: string }) {
-  const threads = useApi<Thread[]>('/threads', ['threads']);
-  const accounts = useApi<AiAccount[]>('/ai-accounts', ['accounts']);
-  const clouds = useApi<CloudAccount[]>('/cloud-accounts', ['accounts']);
-  const jobs = useApi<{ active: Job[]; recent: Job[] }>('/jobs', ['jobs']);
-  const accMap = useMemo(() => new Map((accounts.data ?? []).map((a) => [a.id, a])), [accounts.data]);
-  const thread = threads.data?.find((t) => t.id === threadId);
-  const job = useMemo(() => [...(jobs.data?.active ?? []), ...(jobs.data?.recent ?? [])].find((j) => thread && (j.thread_id === thread.id || j.id === thread.job_id)), [jobs.data, thread?.id, thread?.job_id]);
+/** What was typed but not sent yet, for each thread. */
+const drafts = new Map<string, string>();
+
+/** One thread's conversation. `many`: it is one of several side by side. */
+function Conversation({ thread, accMap, many, focus, rename, close, only }: { thread: Thread; accMap: Map<string, AiAccount>; many: boolean; focus: boolean; rename: (title: string, save: boolean) => void; close: () => void; only: () => void }) {
+  const threadId = thread.id;
   const [messages, setMessages] = useState<Message[]>([]);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(drafts.get(threadId) ?? '');
+  useEffect(() => { if (text) drafts.set(threadId, text); else drafts.delete(threadId); }, [text, threadId]);
   const [pick, setPick] = useState(0);
   const [cards, setCards] = useState<Card[]>([]);
   const card = (c: Omit<Card, 'id'>) => { stick.current = true; setCards((x) => [...x, { ...c, id: Date.now() + Math.random() }]); };
@@ -247,13 +255,8 @@ export default function Chat({ threadId }: { threadId?: string }) {
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages, cards, !!thread]); // the messages can arrive before the thread itself, when there is nothing to scroll yet
+  }, [messages, cards]);
 
-  const newThread = async () => {
-    const first = accounts.data?.find((a) => !a.limited) ?? accounts.data?.[0];
-    const t = await act(() => post<Thread>('/threads', { title: 'New thread', ai_account_id: first?.id ?? null }));
-    if (t) navigate('chat', t.id);
-  };
   // Slash-command suggestions: Otium Code's own first, then the CLI's commands and skills (learnt from its last start-up).
   const cliCommands: string[] = useMemo(() => {
     try { const own = thread?.commands ? JSON.parse(thread.commands) : null; return own?.length ? own : globalCommands.data ?? []; } catch { return globalCommands.data ?? []; }
@@ -371,53 +374,22 @@ export default function Chat({ threadId }: { threadId?: string }) {
     await act(() => post(`/threads/${thread.id}/send`, { text: body }));
   };
   const running = thread?.status === 'running';
-  const all = threads.data ?? [];
-  const side = useTable(all, { text: (t) => `${t.title} ${t.cwd ?? ''}`, pageSize: 30, filters: [
-    { key: 'kind', label: 'Threads', options: [{ value: 'planner', label: 'Planner Only' }, { value: 'chat', label: 'Chats Only' }], match: (t, v) => (v === 'planner') === !!t.job_id },
-    { key: 'state', label: 'States', options: [{ value: 'running', label: 'Running' }, { value: 'resume', label: 'Resuming Later' }, { value: 'idle', label: 'Idle' }],
-      match: (t, v) => v === 'running' ? t.status === 'running' : v === 'resume' ? !!t.resume_at && t.resume_at > Date.now() : t.status !== 'running' && !(t.resume_at && t.resume_at > Date.now()) },
-  ] });
-  const plannerThreads = side.rows.filter((t) => t.job_id);
-  const chatThreads = side.rows.filter((t) => !t.job_id);
   const acc = thread?.ai_account_id ? accMap.get(thread.ai_account_id) : undefined;
   const blocks = useMemo(() => toBlocks(messages, accMap, cards), [messages, accMap, cards]);
-  const head = thread ? splitKey(thread.title) : null;
+  const head = splitKey(thread.title);
+  const status = threadStatus(thread);
   const modelDefault = acc?.model ? `${modelName(acc.model)} (Default)` : isCodex && codexInfo?.models.some((m) => m.default) ? `${modelName(codexInfo.models.find((m) => m.default)!.id)} (Default)` : 'Default Model';
 
   return (
-    <div className="chat" style={{ gridTemplateColumns: thread ? undefined : '288px minmax(0, 1fr)' }}>
-      <aside className="threads">
-        <div className="threads-head">
-          <b>Threads</b>
-          <button className="btn sm primary" onClick={newThread}><Icon name="plus" size={13} />New Thread</button>
-        </div>
-        <div className="side-filter">
-          <TableBar compact q={side.q} total={side.all.length} setQ={side.setQ} placeholder="Filter Threads" filters={side.filters} values={side.values} setValue={side.setValue} active={side.active} clear={side.clear} />
-        </div>
-        <div className="threads-list" style={{ padding: '0 8px 8px' }}>
-          {!!plannerThreads.length && <div className="side-label">Planner</div>}
-          {plannerThreads.map((t) => <ThreadItem key={t.id} t={t} active={t.id === threadId} />)}
-          <div className="side-label">Chats</div>
-          {chatThreads.map((t) => <ThreadItem key={t.id} t={t} active={t.id === threadId} />)}
-          {!chatThreads.length && !side.active && side.page === 0 && <div className="small muted" style={{ padding: '4px 10px' }}>No chats yet. Press Ctrl N to start one.</div>}
-          {side.active && !side.filtered.length && <NoMatches clear={side.clear} />}
-          {<div className="side-pager"><Pager page={side.page} size={side.size} total={side.filtered.length} shown={side.rows.length} setPage={side.setPage} /></div>}
-        </div>
-      </aside>
-
-      {!thread ? (
-        <div className="empty" style={{ alignSelf: 'center' }}>
-          <p style={{ fontFamily: 'var(--serif)', fontSize: 22, color: 'var(--fg)', margin: '0 0 6px' }}>Pick a thread, or start a new one.</p>
-          <p className="small">New Thread: Ctrl N · Search: Ctrl K</p>
-          {!accounts.data?.length && <p><a href="#/connections">Add a Claude or Codex account first →</a></p>}
-        </div>
-      ) : (
-        <section className="conv">
+        <section className={`conv${many ? ' pane' : ''}${many && focus ? ' focus' : ''}`} aria-label={thread.title}>
           <div className="conv-head">
             {head?.key && <span className="key">{head.key}</span>}
-            <input className="title-input" aria-label="Thread title" value={head?.key ? head.rest : thread.title}
-              onChange={(e) => threads.setData(threads.data!.map((t) => (t.id === thread.id ? { ...t, title: head?.key ? `${head.key}: ${e.target.value}` : e.target.value } : t)))}
-              onBlur={() => put(`/threads/${thread.id}`, { title: threads.data!.find((t) => t.id === thread.id)!.title })} />
+            {many && <span className={`st ${status.cls}`}>{status.text}</span>}
+            {many && <span className="grow" />}
+            {many && <button className="btn ghost icon" title="Show Only This" aria-label="Show Only This" onClick={only}><Icon name="full" size={14} /></button>}
+            {many && <button className="btn ghost icon" title="Close" aria-label="Close" onClick={close}><Icon name="x" size={14} /></button>}
+            <input className="title-input" aria-label="Thread title" title={many ? thread.title : undefined} value={head?.key ? head.rest : thread.title}
+              onChange={(e) => rename(head?.key ? `${head.key}: ${e.target.value}` : e.target.value, false)} onBlur={() => rename(thread.title, true)} />
           </div>
           <div className="messages" ref={scroller} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
             <div className="messages-inner">
@@ -437,7 +409,7 @@ export default function Chat({ threadId }: { threadId?: string }) {
                 ) : <MessageView key={b.m.id} m={b.m} accounts={accMap} />)}
               {running && <div className="working"><span className="spinner" />Working… Send a message to interrupt.</div>}
               {!running && thread.resume_at && thread.resume_at > Date.now() && <div className="msg-info">Continues automatically at {clock(thread.resume_at)}{thread.resume_note ? ` · ${thread.resume_note}` : ''}</div>}
-              {!messages.length && <div className="empty">Ask the agent to do something in <span className="mono">{thread.cwd || 'a folder (choose one on the right)'}</span></div>}
+              {!messages.length && <div className="empty">Ask the agent to do something in <span className="mono">{thread.cwd || 'a folder'}</span></div>}
             </div>
           </div>
           <div className="composer">
@@ -468,11 +440,11 @@ export default function Chat({ threadId }: { threadId?: string }) {
                   {models.map((m) => <option key={m} value={m}>{modelName(m)}</option>)}
                   {chosen && !models.includes(chosen) && <option value={chosen}>{modelName(chosen)}</option>}
                 </select>
-                <select className="chip" aria-label="Effort" title="Reasoning effort (or type /effort)" value={thread.effort ?? ''} onChange={(e) => act(() => put(`/threads/${thread.id}`, { effort: e.target.value || null }))}>
+                <select className="chip wide" aria-label="Effort" title="Reasoning effort (or type /effort)" value={thread.effort ?? ''} onChange={(e) => act(() => put(`/threads/${thread.id}`, { effort: e.target.value || null }))}>
                   <option value="">Default Effort</option>
                   {[...efforts, ...(thread.effort && !efforts.includes(thread.effort) ? [thread.effort] : [])].map((x) => <option key={x} value={x}>{EFFORT_LABEL[x] ?? cap(x)} Effort</option>)}
                 </select>
-                <select className={`chip ${thread.permission_mode !== 'edits' ? 'on' : ''}`} aria-label="Mode" value={thread.permission_mode} onChange={(e) => act(() => put(`/threads/${thread.id}`, { permission_mode: e.target.value }))}
+                <select className={`chip wide ${thread.permission_mode !== 'edits' ? 'on' : ''}`} aria-label="Mode" value={thread.permission_mode} onChange={(e) => act(() => put(`/threads/${thread.id}`, { permission_mode: e.target.value }))}
                   title="Edit Files: asks before commands. Auto: runs commands, except those your settings.json denies and destructive ones like rm -rf. Full Access: runs everything.">
                   <option value="edits">Edit Files</option>
                   <option value="auto">Auto</option>
@@ -485,8 +457,97 @@ export default function Chat({ threadId }: { threadId?: string }) {
             </div>
           </div>
         </section>
+  );
+}
+
+export default function Chat({ threadId }: { threadId?: string }) {
+  const threads = useApi<Thread[]>('/threads', ['threads']);
+  const accounts = useApi<AiAccount[]>('/ai-accounts', ['accounts']);
+  const clouds = useApi<CloudAccount[]>('/cloud-accounts', ['accounts']);
+  const jobs = useApi<{ active: Job[]; recent: Job[] }>('/jobs', ['jobs']);
+  const accMap = useMemo(() => new Map((accounts.data ?? []).map((a) => [a.id, a])), [accounts.data]);
+  // The threads side by side, in order; one that was deleted is left out.
+  const open = useMemo(() => [...new Set((threadId ?? '').split('/'))].slice(0, MAX_PANES).map((id) => threads.data?.find((t) => t.id === id)).filter((t): t is Thread => !!t), [threadId, threads.data]);
+  const thread: Thread | undefined = open[0];
+  const ids = open.map((t) => t.id);
+  const many = open.length > 1;
+  const [picked, setPicked] = useState(focused());
+  const at = ids.includes(picked) ? picked : ids[ids.length - 1] ?? '';
+  useEffect(() => { if (threads.data) shown(ids, at); }, [ids.join('/'), at, !!threads.data]);
+  useEffect(() => {
+    const f = (e: Event) => setPicked((e as CustomEvent<string>).detail);
+    window.addEventListener('agentdeck:pane', f);
+    return () => window.removeEventListener('agentdeck:pane', f);
+  }, []);
+  // Always by this page's own list of panes, whatever `navigate` would do with a single thread.
+  const show = (list: string[], pick?: string) => { shown(list, pick ?? at); if (pick) setPicked(pick); location.hash = `/chat${list.length ? '/' + list.join('/') : ''}`; };
+  const beside = (id: string) => { if (ids.includes(id)) setPicked(id); else if (ids.length < MAX_PANES) show([...ids, id], id); else show(ids.map((x) => (x === at ? id : x)), id); };
+  // On a small window the panes scroll sideways: the one in use is always in view.
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => { row.current?.querySelector(`[data-pane="${at}"]`)?.scrollIntoView({ inline: 'nearest', block: 'nearest' }); }, [at, ids.join('/')]);
+  const [drag, setDrag] = useState<string | null>(null);
+  const dragging: Dragging = { drag, setDrag, beside: ids.length ? beside : undefined };
+  const [over, setOver] = useState('');
+  const details = !!thread && !many && !drag; // makes room while a thread is dragged over
+  const drop = (key: string, f: (id: string) => void) => drag ? {
+    onDragOver: (e: React.DragEvent) => { e.preventDefault(); setOver(key); }, onDragLeave: () => setOver(''),
+    onDrop: (e: React.DragEvent) => { e.preventDefault(); const id = drag; setDrag(null); setOver(''); f(id); } } : {};
+  const job = useMemo(() => [...(jobs.data?.active ?? []), ...(jobs.data?.recent ?? [])].find((j) => thread && (j.thread_id === thread.id || j.id === thread.job_id)), [jobs.data, thread?.id, thread?.job_id]);
+  const rename = (id: string) => (title: string, save: boolean) => { if (save) void put(`/threads/${id}`, { title }); else threads.setData(threads.data!.map((t) => (t.id === id ? { ...t, title } : t))); };
+
+  const newThread = async () => {
+    const first = accounts.data?.find((a) => !a.limited) ?? accounts.data?.[0];
+    const t = await act(() => post<Thread>('/threads', { title: 'New thread', ai_account_id: first?.id ?? null }));
+    if (t) navigate('chat', t.id);
+  };
+  const all = threads.data ?? [];
+  const side = useTable(all, { text: (t) => `${t.title} ${t.cwd ?? ''}`, pageSize: 30, filters: [
+    { key: 'kind', label: 'Threads', options: [{ value: 'planner', label: 'Planner Only' }, { value: 'chat', label: 'Chats Only' }], match: (t, v) => (v === 'planner') === !!t.job_id },
+    { key: 'state', label: 'States', options: [{ value: 'running', label: 'Running' }, { value: 'resume', label: 'Resuming Later' }, { value: 'idle', label: 'Idle' }],
+      match: (t, v) => v === 'running' ? t.status === 'running' : v === 'resume' ? !!t.resume_at && t.resume_at > Date.now() : t.status !== 'running' && !(t.resume_at && t.resume_at > Date.now()) },
+  ] });
+  const plannerThreads = side.rows.filter((t) => t.job_id);
+  const chatThreads = side.rows.filter((t) => !t.job_id);
+
+  return (
+    <div className="chat" style={{ gridTemplateColumns: details ? undefined : `${many ? 244 : 288}px minmax(0, 1fr)` }}>
+      <aside className="threads">
+        <div className="threads-head">
+          <b>Threads</b>
+          <button className="btn sm primary" onClick={newThread}><Icon name="plus" size={13} />New Thread</button>
+        </div>
+        <div className="side-filter">
+          <TableBar compact q={side.q} total={side.all.length} setQ={side.setQ} placeholder="Filter Threads" filters={side.filters} values={side.values} setValue={side.setValue} active={side.active} clear={side.clear} />
+        </div>
+        <div className="threads-list" style={{ padding: '0 8px 8px' }}>
+          {!!plannerThreads.length && <div className="side-label">Planner</div>}
+          {plannerThreads.map((t) => <ThreadItem key={t.id} t={t} active={ids.includes(t.id)} {...dragging} />)}
+          <div className="side-label">Chats</div>
+          {chatThreads.map((t) => <ThreadItem key={t.id} t={t} active={ids.includes(t.id)} {...dragging} />)}
+          {!chatThreads.length && !side.active && side.page === 0 && <div className="small muted" style={{ padding: '4px 10px' }}>No chats yet. Press Ctrl N to start one.</div>}
+          {side.active && !side.filtered.length && <NoMatches clear={side.clear} />}
+          {<div className="side-pager"><Pager page={side.page} size={side.size} total={side.filtered.length} shown={side.rows.length} setPage={side.setPage} /></div>}
+        </div>
+      </aside>
+
+      {!open.length ? (
+        <div className="empty" style={{ alignSelf: 'center' }}>
+          <p style={{ fontFamily: 'var(--serif)', fontSize: 22, color: 'var(--fg)', margin: '0 0 6px' }}>Pick a thread, or start a new one.</p>
+          <p className="small">New Thread: Ctrl N · Search: Ctrl K</p>
+          {!accounts.data?.length && <p><a href="#/connections">Add a Claude or Codex account first →</a></p>}
+        </div>
+      ) : (
+        <div ref={row} className={many || drag ? 'panes' : 'panes one'} {...(ids.length < MAX_PANES ? drop('new', beside) : {})}>
+          {open.map((t) => (
+            <div key={t.id} data-pane={t.id} className={`pane-slot${over === t.id ? ' over' : ''}`} onMouseDown={() => setPicked(t.id)} onFocus={() => setPicked(t.id)}
+              {...(ids.length >= MAX_PANES ? drop(t.id, (id) => show(ids.map((x) => (x === t.id ? id : x)), id)) : {})}>
+              <Conversation thread={t} accMap={accMap} many={many} focus={t.id === at} rename={rename(t.id)} close={() => show(ids.filter((x) => x !== t.id))} only={() => show([t.id], t.id)} />
+            </div>
+          ))}
+          {drag && ids.length < MAX_PANES && <div className={`pane-drop${over === 'new' ? ' over' : ''}`}>Drop to Open Here</div>}
+        </div>
       )}
-      {thread && <Details thread={thread} acc={acc} accounts={accounts.data ?? []} clouds={clouds.data ?? []} job={job} />}
+      {thread && details && <Details thread={thread} acc={thread.ai_account_id ? accMap.get(thread.ai_account_id) : undefined} accounts={accounts.data ?? []} clouds={clouds.data ?? []} job={job} />}
     </div>
   );
 }

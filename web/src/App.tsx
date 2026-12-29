@@ -12,6 +12,7 @@ import Connections from './pages/Connections';
 import Results from './pages/Results';
 import Audit from './pages/Audit';
 import Skills from './pages/Skills';
+import { place } from './panes';
 import Setup from './pages/Setup';
 import Settings from './pages/Settings';
 import Comments from './pages/Comments';
@@ -23,7 +24,9 @@ const parse = (): Route => {
   const [page, ...rest] = location.hash.replace(/^#\/?/, '').split('/');
   return { page: page || 'chat', arg: rest.join('/') || undefined };
 };
-export const navigate = (page: string, arg?: string) => { location.hash = `/${page}${arg ? '/' + arg : ''}`; };
+export const navigate = (page: string, arg?: string) => {
+  if (page === 'chat' && !arg?.includes('/')) arg = place(arg);
+  location.hash = `/${page}${arg ? '/' + arg : ''}`; };
 
 const NAV = [
   { id: 'chat', icon: 'chat', label: 'Threads' },
@@ -38,7 +41,7 @@ const NAV = [
 ];
 
 const KEYS: [string, string][] = [['Ctrl K', 'Search threads and tickets, or run a command'], ['Ctrl N', 'New thread'], ['Ctrl 1 to 9', 'Switch page, in the order of the icons on the left'], ['Tab / Shift Tab', 'Next or previous control'], ['Enter or Space', 'Open the selected row or press the button'],
-  ['Alt ↑ / Alt ↓', 'Planner: move the selected waiting job'], ['Delete', 'Projects: remove the selected link'], ['Ctrl Enter', 'Review: add the comment'], ['Esc', 'Close a window or menu'], ['?', 'This list']];
+  ['Ctrl Enter on a thread', 'Threads: open it beside the others'], ['Alt ↑ / Alt ↓', 'Planner: move the selected waiting job'], ['Delete', 'Projects: remove the selected link'], ['Ctrl Enter', 'Review: add the comment'], ['Esc', 'Close a window or menu'], ['?', 'This list']];
 function Shortcuts() {
   const [open, setOpen] = useState(false);
   useEffect(() => {

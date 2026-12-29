@@ -522,6 +522,44 @@ async fn e2e_follow_up_job() {
     assert!(!threads::messages(&tid).iter().any(|m| s(&m["content"], "text").contains("already running")));
 }
 
+/// Several tickets of one project are worked on at the same time, as many as chosen; one ticket never twice at once.
+#[tokio::test]
+#[ignore]
+async fn e2e_at_once() {
+    let dir = init();
+    let (_, _, repo) = hooked_repo(&dir, "ao", "exit 0");
+    std::fs::write(dir.join("out.jsonl"), concat!(r#"{"type":"system","subtype":"init","session_id":"s1","model":"fake"}"#, "\n", r#"{"type":"result","subtype":"success","session_id":"s1","result":"Did it.\n\nPending decision: none","is_error":false}"#, "\n")).unwrap();
+    std::fs::write(dir.join("claude.cmd"), "@echo off\r\nping -n 7 127.0.0.1 >nul\r\necho %RANDOM%> work.txt\r\ntype \"%~dp0out.jsonl\"\r\n").unwrap();
+    db::set_setting("claude_path", &dir.join("claude.cmd").to_string_lossy());
+    db::run("INSERT INTO ai_accounts(id, provider, label, home_dir, auth_mode, created_at) VALUES('ai_fake','claude','Fake',?1,'login',1)", &[&dir.join("fakehome").to_string_lossy().to_string()]);
+    let p = pipelines::create(&json!({ "label": "ao", "repo_id": repo["id"], "ai_chain": ["ai_fake"] }));
+    pipelines::update(&s(&p, "id"), &json!({ "review_first": true })).unwrap();
+    assert_eq!(planner::at_once(), 1, "one project: one ticket at a time, as before");
+    db::set_setting("planner_paused", "1");
+    let add = |issue: &str, kind: &str| s(&planner::enqueue(planner::NewJob { pipeline_id: s(&p, "id"), kind: kind.into(), source_key: format!("{issue}#{kind}"), issue_key: issue.into(), title: format!("{issue}: do it"),
+        url: None, manual: true, priority: None, payload: json!({ "comments": [{ "author": "r", "body": "do it" }], "builds": [] }) }).unwrap(), "id");
+    let ids = [add("O-1", "pr_comment"), add("O-1", "build_failed"), add("O-2", "pr_comment"), add("O-3", "pr_comment"), add("O-4", "pr_comment")];
+    let on = || ids.iter().enumerate().filter(|(_, id)| s(&planner::get(id).unwrap(), "status") == "running").map(|(n, _)| n).collect::<Vec<_>>();
+    planner::set_at_once(3);
+    tokio::spawn(planner::worker());
+    db::set_setting("planner_paused", "0");
+    planner::kick();
+    let (mut most, mut first) = (0, vec![]);
+    for _ in 0..400 {
+        let now = on();
+        assert!(!(now.contains(&0) && now.contains(&1)), "one ticket, two jobs at once");
+        if now.len() > most { most = now.len(); first = now; }
+        if ids.iter().all(|id| !["queued", "running"].contains(&s(&planner::get(id).unwrap(), "status").as_str())) { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    assert_eq!((most, first), (3, vec![0, 2, 3]), "three tickets at once, in order; the second job of O-1 waits");
+    for id in &ids { let j = planner::get(id).unwrap(); assert!(["review", "done"].contains(&s(&j, "status").as_str()), "{j}"); }
+    let trees: std::collections::HashSet<String> = planner::work_items().iter().map(|w| s(w, "worktree")).collect();
+    assert_eq!(trees.len(), 4, "each ticket has its own checkout");
+    planner::set_at_once(99); assert_eq!(planner::at_once(), 5);
+    planner::set_at_once(0); assert_eq!(planner::at_once(), 1);
+}
+
 /// A repo's own checks run without the git account in their environment, see what a push would tell them, and the push
 /// itself runs none of the repo's hooks.
 #[tokio::test]
@@ -1342,6 +1380,35 @@ async fn e2e_comments_wait() {
     for _ in 0..60 { if s(&jobs()[0], "status") != "running" { break; } secs(1).await; }
     let asked = std::fs::read_to_string(dir.join("asked.txt")).unwrap_or_default();
     assert!(asked.contains("comment 1") && asked.contains("comment 4") && !asked.contains("comment 3"), "the agent gets what was approved: {asked}");
+    // Jira's and two pull requests' comments of one ticket share a card; taking one back leaves the others.
+    db::set_setting("planner_paused", "1");
+    let put = |kind: &str, pr: Option<u32>, n: u32| inbox::add(&inbox::New { pipeline_id: &pid, issue_key: "C-3", kind, repo_id: None, title: Some("Another".into()), url: Some(pr.map_or("https://jira/C-3".into(), |p| format!("https://pr/{p}"))), priority: None,
+        payload: pr.map_or(json!({}), |p| json!({ "pr_url": format!("https://pr/{p}"), "repo": format!("repo{p}") })) }, &json!({ "id": n, "author": "r", "body": format!("comment {n}"), "text": format!("comment {n}") }));
+    put("pr_comment", Some(1), 11); put("pr_comment", Some(2), 12); put("jira_comment", None, 13);
+    let card = || { let l = db::all("SELECT * FROM jobs WHERE issue_key = 'C-3'", &[]); assert_eq!(l.len(), 1, "one card"); let j = l[0].clone(); (s(&j, "type"), s(&j, "url"), s(&j, "title")) };
+    let c3: Vec<String> = items().iter().filter(|x| s(x, "issue_key") == "C-3").map(|x| s(x, "id")).collect();
+    for c in &c3 { inbox::decide(c, "work").unwrap(); }
+    assert_eq!(card(), ("comments".into(), "https://jira/C-3".into(), "C-3: 3 new comments".into()));
+    inbox::undo().unwrap();
+    assert_eq!(card(), ("pr_comment".into(), "https://pr/1".into(), "C-3: 2 new comments".into()));
+    inbox::decide(&c3[2], "work").unwrap();
+    // Two cards from an earlier version become one, with every comment, when the planner starts (here: on a retry).
+    db::run("INSERT INTO jobs(id, pipeline_id, type, source_key, issue_key, title, url, payload, status, position, created_at) VALUES('job_old',?1,'pr_comment','C-3#o','C-3','C-3: 1 PR comment','https://pr/4',?2,'skipped',0,1)",
+        &[&pid, &json!({ "pr_url": "https://pr/4", "repo": "repo4", "comments": [{ "author": "r", "body": "comment 14" }] }).to_string()]);
+    planner::action("job_old", "retry").unwrap();
+    assert_eq!(card().2, "C-3: 4 new comments");
+    inbox::undo().unwrap(); // still finds its comment, on whichever card it is now
+    assert_eq!((card().0, card().2), ("pr_comment".into(), "C-3: 3 new comments".into()));
+    let all = s(&db::all("SELECT payload FROM jobs WHERE issue_key = 'C-3'", &[])[0], "payload");
+    for x in ["comment 11", "comment 12", "comment 14", "https://pr/1", "https://pr/2", "https://pr/4"] { assert!(all.contains(x), "{x}: {all}"); }
+    // The agent is told which pull request each one is about.
+    let j = db::all("SELECT * FROM jobs WHERE issue_key = 'C-3'", &[])[0].clone();
+    let (ask, _) = planner::comments_prompt(&j).await.unwrap();
+    assert_eq!(ask.matches("<review_comments>").count(), 3);
+    assert!(ask.find("https://pr/2 (repository repo2)").unwrap() < ask.find("comment 12").unwrap(), "{ask}");
+    db::run("DELETE FROM jobs WHERE issue_key = 'C-3'", &[]);
+    db::run("DELETE FROM inbox WHERE issue_key = 'C-3'", &[]);
+    db::set_setting("planner_paused", "0");
     // A closed pull request needs no decisions; a deleted project takes its comments along.
     inbox::close(&pid, "C-1", &rid);
     assert_eq!((texts(), inbox::count(), inbox::needs().len()), ("comment 2".into(), 1, 1));

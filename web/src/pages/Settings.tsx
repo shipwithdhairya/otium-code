@@ -73,7 +73,6 @@ const FIELDS: { key: string; label: string; hint: string; placeholder?: string; 
   { key: 'default_cwd', label: 'Default Working Directory for New Threads', hint: '', placeholder: 'D:\\code', type: 'folder' },
   { key: 'poll_seconds', label: 'Check Jira / Confluence / PRs Every (Seconds)', hint: 'Minimum 30.', placeholder: '90' },
   { key: 'usage_threshold', label: 'Switch to the Fallback Account at Usage (%)', hint: 'Usage is what Claude Code and Codex reported on their last run.', placeholder: '95' },
-  { key: 'max_parallel_jobs', label: 'Projects Worked On at Once', hint: 'Each project runs one job at a time. This caps how many projects run side by side.', placeholder: '3' },
   { key: 'chat_auto_fallback', label: 'Threads Fall Back to Other Accounts of the Same Provider Automatically', hint: "the providers' terms don't clearly allow moving between subscriptions to get past a limit", type: 'bool' },
   { key: 'summary_hour', label: 'Morning Summary From (Hour, 0 to 23)', hint: 'A notice once a day with what finished and what needs you. Enter off for none.', placeholder: '9' },
   { key: 'clean_env', label: 'Hide Secrets in Environment Variables From Agents', hint: 'variables named like a token, password or key are removed', type: 'bool' },

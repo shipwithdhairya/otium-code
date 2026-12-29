@@ -163,6 +163,7 @@ async fn answer(method: &str, sg: &[&str], body: &Value, atl: impl Fn(&str) -> R
         ("DELETE", ["logs"]) => { bus::clear_logs(); ok() }
         ("POST", ["jobs", "reorder"]) => { planner::reorder(&body["ids"]); ok() }
         ("POST", ["jobs", "pause"]) => { planner::set_paused(b(body, "paused")); ok() }
+        ("POST", ["jobs", "at-once"]) => { planner::set_at_once(oi(body, "n").unwrap_or(1)); ok() }
         ("POST", ["jobs", "sort"]) => { planner::sort_by_priority(); ok() }
         ("POST", ["jobs", "merge"]) => planner::enqueue_merge(&s(body, "pipeline_id"), &s(body, "issue_key"), os(body, "from").filter(|x| !x.trim().is_empty()))?,
         ("GET", ["tickets", pid, issue, "screenshots", file]) => crate::proof::screenshot(pid, issue, file)?,

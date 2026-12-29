@@ -13,12 +13,12 @@ A Windows app that picks up your Jira tickets, works on them with your own Claud
 
 Windows 10 or 11, 64-bit · [All versions](https://github.com/shipwithdhairya/otium-code/releases)
 
-<img src="docs/images/planner.png" width="860" alt="The Planner, with a ticket running, one waiting for review and more up next">
+<img src="docs/images/planner.png" width="860" alt="The Planner, with two tickets being worked on at once and one waiting for review">
 </div>
 
 ## What you can do with it
 
-- **Hand over your Jira tickets.** The Planner picks them up by priority and works on several projects side by side.
+- **Hand over your Jira tickets.** The Planner picks them up by priority and works on several tickets at the same time, as many as you choose.
 - **Let it work around the clock.** It carries on while you're away, for as long as your PC is on.
 - **Keep going at a usage limit.** If you allow it, work moves to your next Claude or Codex account.
 - **Stay in charge.** Turn on review, and nothing is pushed until you have seen the changes and pressed Approve and Push.
@@ -26,6 +26,10 @@ Windows 10 or 11, 64-bit · [All versions](https://github.com/shipwithdhairya/ot
 - **Install skills more safely.** Skill Guard scans every skill before it is installed, without running it.
 - **Connect your tools.** Jira, Confluence, GitHub, Bitbucket, GitLab, and AWS, Google Cloud or Azure accounts.
 - **Change several repositories for one ticket,** each with its own pull request, never touching your own checkouts.
+
+| Threads Side by Side | Comments |
+|---|---|
+| ![Two agents working next to each other](docs/images/threads.png) | ![You decide which comments need work](docs/images/comments.png) |
 
 | Results | Skill Guard |
 |---|---|

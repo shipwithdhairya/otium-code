@@ -568,3 +568,33 @@ table.data .num { text-align: right; font-variant-numeric: tabular-nums; white-s
 .cm-pick .btn { flex: 1 1 200px; height: 46px; justify-content: center; font-size: 15px; font-weight: 500; }
 .cm-none { margin: auto; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .cm-none h2 { margin: 0; font-size: 16px; }
+
+/* Threads side by side */
+.panes { display: flex; gap: 10px; padding: 12px; background: var(--bg-2); min-width: 0; min-height: 0; overflow-x: auto; }
+.panes.one { padding: 0; background: transparent; }
+.pane-slot { flex: 1 1 0; min-width: 290px; scroll-margin: 12px; min-height: 0; display: flex; border-radius: 12px; }
+.pane-slot > .conv { flex: 1; }
+.pane-slot.over { outline: 2px dashed var(--fg-3); outline-offset: 2px; }
+.panes:not(.one) .conv { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.panes .conv.pane.focus { border-color: var(--accent); }
+.conv.pane .conv-head { flex-wrap: wrap; padding: 8px 8px 8px 14px; gap: 2px 8px; }
+.conv.pane .conv-head .st { font-size: 12px; color: var(--fg-3); white-space: nowrap; }
+.conv.pane .conv-head .st.running { color: var(--ok); }
+.conv.pane .conv-head .title-input { flex: 1 0 100%; min-width: 0; padding: 0; text-overflow: ellipsis; }
+.conv.pane .messages { padding: 14px 0 8px; }
+.conv.pane .messages-inner { padding: 0 14px; gap: 14px; }
+.conv.pane .composer { padding: 6px 10px 10px; container-type: inline-size; }
+.conv.pane .composer-box { border-width: 1px; border-color: var(--line-2); }
+@container (max-width: 460px) { .composer .chip.wide { display: none; } }
+.pane-drop { position: sticky; right: 0; flex: 1 1 0; min-width: 200px; display: grid; place-items: center; text-align: center; font-weight: 600; border: 2px dashed var(--fg-3); border-radius: 12px; background: var(--bg-3); }
+.pane-drop.over { background: var(--accent-soft); border-color: var(--accent); }
+.thread-item.dragging { opacity: .5; }
+
+/* Tickets being worked on */
+.tiles { padding: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.tile { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-1); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.tile .key { font-family: var(--mono); font-size: 12px; }
+.tile .name { font-weight: 500; overflow-wrap: anywhere; }
+.tile .now { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.stepper { display: inline-flex; align-items: center; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface); }
+.stepper b { min-width: 22px; text-align: center; }

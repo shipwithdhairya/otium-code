@@ -5,13 +5,33 @@ import { navigate } from '../App';
 import { useTable, TableBar, Pager, NoMatches, optionsOf, type FilterDef } from '../components/table';
 import { BaseBranchPicker, ResolveConflicts } from '../components/branches';
 import { reviewPath } from './Review';
+import { stepText } from './Chat';
 
 const PRIORITIES = ['Highest', 'High', 'Medium', 'Low', 'Lowest'];
 
-const TYPE_LABEL: Record<string, string> = { jira_issue: 'Jira Ticket', jira_comment: 'Jira Comments', confluence_task: 'Confluence Task', pr_comment: 'PR Comments', merge_update: 'Update and Resolve Conflicts', review_feedback: 'Your Review Comments', build_failed: 'Failed Build', thread_push: 'Changes From the Thread' };
+const TYPE_LABEL: Record<string, string> = { jira_issue: 'Jira Ticket', jira_comment: 'Jira Comments', confluence_task: 'Confluence Task', pr_comment: 'PR Comments', comments: 'Jira and PR Comments', merge_update: 'Update and Resolve Conflicts', review_feedback: 'Your Review Comments', build_failed: 'Failed Build', thread_push: 'Changes From the Thread' };
 const STATUS_LABEL: Record<string, string> = { running: 'Running', review: 'Needs Your Review', queued: 'Queued', pending_approval: 'Needs Approval', done: 'Done', failed: 'Failed', skipped: 'Skipped', cancelled: 'Cancelled' };
 const PRIORITY_CLASS: Record<number, string> = { 1: 'err', 2: 'warn', 3: '', 4: '', 5: '' };
 const STATUS_CLASS: Record<string, string> = { running: 'accent', review: 'warn', queued: '', pending_approval: 'warn', done: 'ok', failed: 'err', skipped: '', cancelled: '' };
+
+/** A ticket being worked on, with the last thing its agent did. */
+function Tile({ job, step }: { job: Job; step?: Job['step'] }) {
+  const m = /^([A-Z][A-Z0-9]+-\d+):?\s*(.+)$/.exec(job.title);
+  const now = job.note || (step ? stepText(step.name, step.input) : '') || 'Working…';
+  return (
+    <div className="tile">
+      <div className="row"><span className="key">{job.issue_key ?? m?.[1]}</span>{job.priority && <span className={`pill ${PRIORITY_CLASS[job.priority_rank ?? 3] ?? ''}`} title="Jira priority">{job.priority}</span>}<span className="grow" /><span className="small muted">{timeAgo(job.started_at ?? job.created_at)}</span></div>
+      <div className="name">{m?.[2] ?? job.title}</div>
+      <div className="now small muted" title={now}><span className="spinner" /><span className={job.note ? '' : 'ellipsis'}>{now}</span></div>
+      <div className="row">
+        {job.thread_id && <button className="btn sm ghost" style={{ marginLeft: -8 }} onClick={() => navigate('chat', job.thread_id!)}><Icon name="chat" size={13} />Thread</button>}
+        {job.branch && job.pipeline_id && job.issue_key && <button className="btn sm ghost" title="See what this ticket changes" onClick={() => navigate('review', reviewPath(job.pipeline_id!, job.issue_key!))}><Icon name="doc" size={13} />Changes</button>}
+        <span className="grow" />
+        <button className="btn sm" onClick={() => act(() => post(`/jobs/${job.id}/cancel`))}><Icon name="stop" size={12} />Stop</button>
+      </div>
+    </div>
+  );
+}
 
 function JobRow({ job, idx, rules, drag, waitsFor, approved }: { job: Job; idx?: number; rules: Map<string, Pipeline>; drag?: any; waitsFor?: string; approved?: Set<string> }) {
   const rule = job.pipeline_id ? rules.get(job.pipeline_id) : undefined;
@@ -36,7 +56,7 @@ function JobRow({ job, idx, rules, drag, waitsFor, approved }: { job: Job; idx?:
           {job.branch && job.base_branch && <span className="muted">from <span className="mono">{job.base_branch}</span></span>}
           <span>{timeAgo(job.finished_at ?? job.started_at ?? job.created_at)}</span>
         </div>
-        {waitsFor && <div className="small muted">Starts after the running {waitsFor} job</div>}
+        {waitsFor && <div className="small muted">Starts when the running work on {waitsFor} is done</div>}
         {job.status === 'running' && job.note && <div className="small muted">{job.note}</div>}
         {job.error && <div className="small" style={{ color: job.status === 'failed' ? 'var(--err)' : 'var(--warn)' }}>{job.error}</div>}
       </div>
@@ -57,7 +77,7 @@ function JobRow({ job, idx, rules, drag, waitsFor, approved }: { job: Job; idx?:
 }
 
 export default function Planner() {
-  const jobs = useApi<{ active: Job[]; recent: Job[]; paused: boolean }>('/jobs', ['jobs']);
+  const jobs = useApi<{ active: Job[]; recent: Job[]; paused: boolean; at_once: number }>('/jobs', ['jobs']);
   const rules = useApi<Pipeline[]>('/pipelines', ['graph']);
   const ruleMap = useMemo(() => new Map((rules.data ?? []).map((r) => [r.id, r])), [rules.data]);
   const prs = useApi<PullRequest[]>('/prs', ['prs']);
@@ -70,7 +90,12 @@ export default function Planner() {
   const running = active.filter((j) => j.status === 'running');
   const review = active.filter((j) => j.status === 'review');
   const waiting = active.filter((j) => j.status !== 'running' && j.status !== 'review');
-  const busy = new Set(running.map((j) => j.pipeline_id).filter(Boolean) as string[]);
+  const busy = new Set(running.map((j) => `${j.pipeline_id}:${j.issue_key}`));
+  const atOnce = jobs.data?.at_once ?? 1;
+  const setAtOnce = (n: number) => act(async () => { await post('/jobs/at-once', { n }); await jobs.reload(); });
+  // The agents' latest steps, as they happen.
+  const [steps, setSteps] = useState<Record<string, Job['step']>>({});
+  useEvents((e) => { if (e.type === 'message' && e.message?.kind === 'tool_use') setSteps((x) => ({ ...x, [e.threadId]: e.message.content })); });
 
   // Filters shared by Up Next (local) and History (server).
   const ruleOpts = (rules.data ?? []).map((r) => ({ value: r.id, label: r.label }));
@@ -139,8 +164,16 @@ export default function Planner() {
       <div className="page-body col" style={{ gap: 18 }}>
         {jobs.data?.paused && <div className="warn-box">The planner is paused. New work is still collected, but nothing runs until you resume.</div>}
         <div className="card">
-          <div className="card-head"><h2>Now Running</h2>{running.length > 1 && <span className="muted small">{running.length} Projects</span>}</div>
-          {running.length ? running.map((j) => <JobRow key={j.id} job={j} rules={ruleMap} />) : <div className="empty small" style={{ padding: 16 }}>Nothing running</div>}
+          <div className="card-head"><h2>Now Running</h2>{running.length > 0 && <span className="muted small">{running.length} Ticket{running.length === 1 ? '' : 's'}</span>}
+            <span className="grow" />
+            <span title="How many tickets are worked on at the same time. More needs more memory and reaches your usage limit sooner.">At Once</span>
+            <span className="stepper">
+              <button className="btn ghost icon" aria-label="One Less at Once" title="One Less" disabled={atOnce <= 1} onClick={() => setAtOnce(atOnce - 1)}><Icon name="down" size={14} /></button>
+              <b aria-live="polite">{atOnce}</b>
+              <button className="btn ghost icon" aria-label="One More at Once" title="One More" disabled={atOnce >= 5} onClick={() => setAtOnce(atOnce + 1)}><Icon name="up" size={14} /></button>
+            </span>
+          </div>
+          {running.length ? <div className="tiles">{running.map((j) => <Tile key={j.id} job={j} step={(j.thread_id ? steps[j.thread_id] : null) ?? j.step} />)}</div> : <div className="empty small" style={{ padding: 16 }}>Nothing running</div>}
         </div>
         {review.length > 0 && <div className="card">
           <div className="card-head"><h2>Needs Your Review</h2><span className="muted small">Pushed only once you approve</span></div>
@@ -150,7 +183,7 @@ export default function Planner() {
           <div className="card-head"><h2>Up Next</h2><span className="muted small">{up.active ? `${up.filtered.length} of ${waiting.length}` : waiting.length} Waiting</span></div>
           {<TableBar q={up.q} total={up.all.length} setQ={up.setQ} placeholder="Search Ticket, Title or Project" filters={up.filters} values={up.values} setValue={up.setValue} active={up.active} clear={up.clear} />}
           {up.rows.map((j) => (
-            <JobRow key={j.id} job={j} idx={waiting.indexOf(j)} rules={ruleMap} waitsFor={j.pipeline_id && busy.has(j.pipeline_id) ? (ruleMap.get(j.pipeline_id)?.label ?? 'project') : undefined} drag={{
+            <JobRow key={j.id} job={j} idx={waiting.indexOf(j)} rules={ruleMap} waitsFor={busy.has(`${j.pipeline_id}:${j.issue_key}`) ? j.issue_key ?? undefined : undefined} drag={{
               className: `${dragId === j.id ? 'dragging' : ''} ${dragId && overId === j.id && dragId !== j.id ? (waiting.findIndex((x) => x.id === dragId) < waiting.indexOf(j) ? 'drop-target below' : 'drop-target') : ''}`,
               onDragStart: (e: React.DragEvent) => { setDragId(j.id); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', j.id); },
               onDragOver: (e: React.DragEvent) => { e.preventDefault(); setOverId(j.id); },

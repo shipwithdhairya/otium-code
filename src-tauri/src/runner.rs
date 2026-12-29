@@ -171,6 +171,17 @@ fn secret_vars(vars: impl Iterator<Item = (String, String)>, allow: &str) -> Env
 
 fn codex_network(mode: &str, no_push: bool, setting: &str) -> bool { setting == "1" && mode == "auto" && !no_push }
 
+/// Replaces a file in one step: another run reading it gets the old text or the new one, never a part.
+fn write_whole(f: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = f.with_extension(uid("new"));
+    std::fs::write(&tmp, text)?;
+    // Windows refuses for a moment while someone has the file open.
+    let mut r = std::fs::rename(&tmp, f);
+    for _ in 0..20 { if r.is_ok() { break; } std::thread::sleep(std::time::Duration::from_millis(25)); r = std::fs::rename(&tmp, f); }
+    if r.is_err() { let _ = std::fs::remove_file(&tmp); }
+    r
+}
+
 /// A run that ended before the agent started: said in the conversation too, not only in the result.
 fn not_started(why: String, on: &mut impl FnMut(Ev)) -> RunResult {
     on(Ev::Error(why.clone()));
@@ -215,7 +226,7 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
         let text = crate::guard::settings(theirs).map(|v| v.to_string()).unwrap_or_default();
         let _ = std::fs::create_dir_all(f.parent().unwrap());
         // Written only when it changed: another run may be reading it.
-        if std::fs::read_to_string(&f).ok().as_deref() != Some(&text) { if let Err(e) = std::fs::write(&f, &text) { return not_started(format!("Couldn't write the safety settings: {e}"), &mut on); } }
+        if std::fs::read_to_string(&f).ok().as_deref() != Some(&text) { if let Err(e) = write_whole(&f, &text) { return not_started(format!("Couldn't write the safety settings: {e}"), &mut on); } }
         args.extend(["--settings".into(), f.to_string_lossy().to_string()]);
         args.push("--disallowedTools".into());
         for c in BLOCKED { args.push(format!("Bash({c}:*)")); args.push(format!("PowerShell({c}:*)")); }
@@ -463,6 +474,20 @@ fn on_codex(j: &Value, st: &mut St, on: &mut impl FnMut(Ev)) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn settings_are_never_read_half_written() {
+        let d = std::env::temp_dir().join(crate::util::uid("whole"));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("s.json");
+        let texts = ["a".repeat(300_000), "b".repeat(200_000)];
+        super::write_whole(&f, &texts[0]).unwrap();
+        std::thread::scope(|s| {
+            for n in 0..2 { let (f, texts) = (&f, &texts); s.spawn(move || for i in 0..40 { super::write_whole(f, &texts[(i + n) % 2]).unwrap(); }); }
+            for _ in 0..200 { if let Ok(t) = std::fs::read_to_string(&f) { assert!(texts.contains(&t), "{} bytes", t.len()); } }
+        });
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     #[test]
     fn a_running_command_may_stay_silent_longer() {
         use super::*;

@@ -144,9 +144,12 @@ HTTP server or open port, so a web browser can't reach it.
   The connectors of the ChatGPT account (Jira, automations) are switched off, so Jira is only written through Otium Code.
 - **Default model per project.** A project's Default Model and Effort apply to its new threads. Change them
   mid-conversation in the thread (Model and Effort chips, or `/model` and `/effort`); the thread keeps that choice.
+- **Threads side by side.** Drag a thread from the list to the right (or Ctrl+click it) to open it beside the others, up to
+  four. A click in the list opens a thread in the pane you are using; *Show Only This* goes back to one.
 - **Planner.** New work is placed by its Jira priority (Highest first; comments and PR reviews inherit their ticket's
-  priority), and moves when the priority changes in Jira. Each project (rule) runs one job at a time, and different
-  projects run side by side, up to *Projects Worked On at Once* in Settings (default 3). Drag to reorder, or use
+  priority), and moves when the priority changes in Jira. *At Once* on the Planner says how many tickets are worked on
+  at the same time (1 to 5), also within one project; each has its own folders, branch and thread, and one ticket never
+  has two agents. More at once needs more memory and reaches the usage limit sooner. Drag to reorder, or use
   *Sort by Jira Priority* to undo manual moves. A job that can't start because every AI account of its project is at
   its usage limit says so on its row, with the account, its usage and when it resets.
   Pollers fill it with new Jira tickets and Confluence tasks assigned to you, and with the comments you choose to
@@ -158,8 +161,9 @@ HTTP server or open port, so a web browser can't reach it.
 - **Comments.** New comments on tickets Otium Code already worked on, and on the PRs it opened, wait on the Comments
   page. They come one at a time, with the lines of code they are about. **Start Work** sends one to the Planner,
   **No Action** puts it aside, and **Go Back** takes the last decision back (work that has started stays). Nothing
-  starts before you decide, also in projects with auto-start. Comments you approve on the same PR go to the agent
-  together: the work waits up to two minutes for your decision on that ticket's other comments.
+  starts before you decide, also in projects with auto-start. Comments you approve on the same ticket, from
+  Jira and from its PRs, share one card in the Planner and go to the agent together: the work waits up to two minutes for your
+  decision on that ticket's other comments.
 - **Cloud accounts.** Link a repo to the AWS / GCP / Azure accounts it's deployed to. Agents working on that repo get
   exactly those accounts:
   - AWS: as named profiles in a private config, copied from your `~/.aws` (SSO works) or built from access keys.

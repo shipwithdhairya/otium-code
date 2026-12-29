@@ -163,7 +163,7 @@ pub async fn report() -> String {
         std::env::consts::ARCH, git.unwrap_or("not found".into()), claude.unwrap_or("not found".into()), codex.unwrap_or("not found".into()));
     o += &format!("AI accounts: {} · Atlassian: {} · Git: {} · Cloud: {} · Repositories: {} · Projects: {} · Jobs: {} · Threads: {}\n", count("ai_accounts"), count("atlassian_accounts"), count("git_accounts"), count("cloud_accounts"), count("repos"), count("pipelines"), count("jobs"), count("threads"));
     o += "\nSettings\n";
-    for k in ["poll_seconds", "usage_threshold", "max_parallel_jobs", "default_limit_minutes", "chat_auto_fallback", "jira_comment_updates", "theme", "clean_env", "codex_network", "summary_hour"] { o += &format!("  {k} = {}\n", db::get_setting(k, "(default)")); }
+    for k in ["poll_seconds", "usage_threshold", "at_once", "default_limit_minutes", "chat_auto_fallback", "jira_comment_updates", "theme", "clean_env", "codex_network", "summary_hour"] { o += &format!("  {k} = {}\n", db::get_setting(k, "(default)")); }
     o += "\nJobs that failed (newest 20)\n";
     for j in db::all("SELECT type, error, finished_at FROM jobs WHERE status = 'failed' ORDER BY finished_at DESC LIMIT 20", &[]) { o += &format!("  {} {}: {}\n", time(i(&j, "finished_at")), s(&j, "type"), clean(&clip(&s(&j, "error"), 600)).replace('\n', "\n    ")); }
     o += "\nActivity log (newest last)\n";

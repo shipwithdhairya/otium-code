@@ -181,7 +181,15 @@ fn signed_in(g: Option<&Value>) -> Vec<String> {
 pub async fn git(args: &[&str], cwd: &Path, g: Option<&Value>) -> R<String> {
     let mut full = signed_in(g);
     full.extend(args.iter().map(|x| x.to_string()));
-    let r = proc::capture("git", &full, &auth_env(g, args.iter().copied().find(|a| origin_of(a).is_some())), Some(cwd), None, 600).await;
+    let env = auth_env(g, args.iter().copied().find(|a| origin_of(a).is_some()));
+    let mut r = proc::capture("git", &full, &env, Some(cwd), None, 600).await;
+    // Tickets worked on at the same time share a clone: git refuses while another one is just updating it.
+    let mut tries = 0;
+    while r.code != 0 && tries < 8 && ["fetch", "worktree"].contains(args.first().unwrap_or(&"")) && ["cannot lock ref", "could not lock", "Unable to create", "File exists"].iter().any(|m| r.err.contains(m)) {
+        tries += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(250 * tries)).await;
+        r = proc::capture("git", &full, &env, Some(cwd), None, 600).await;
+    }
     if r.code != 0 { anyhow::bail!("git {} failed: {}", args.first().unwrap_or(&""), truncate(r.err.trim(), 1500)); }
     Ok(r.out.trim().to_string())
 }

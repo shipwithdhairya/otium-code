@@ -1,5 +1,5 @@
-//! The Planner: one queue of work, placed by Jira priority (the user can reorder it). Each project (rule) works one job
-//! at a time; different projects run side by side, up to the "max_parallel_jobs" setting.
+//! The Planner: one queue of work, placed by Jira priority (the user can reorder it). Several tickets are
+//! worked on at the same time, up to the "at_once" setting; one ticket never has two jobs running.
 use crate::{accounts, atlassian, bus, db, git, pipelines, threads};
 use crate::db::{data_dir, get_setting, mark_seen};
 use crate::util::*;
@@ -32,7 +32,7 @@ async fn jira_note(a: &Value, key: &str, text: &str, link: Option<&str>) -> R<()
 
 static WAKE: Lazy<Notify> = Lazy::new(Notify::new);
 static CANCEL_REQ: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
-/// Rules (projects) with a job running right now.
+/// Tickets (project:ticket) with a job running right now.
 static BUSY: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 
 /// Jobs that are past the agent's part and pushing. A message in the thread leaves these going; only Stop ends them.
@@ -60,8 +60,26 @@ pub fn kick() { WAKE.notify_one(); }
 pub fn list() -> Value {
     let active = db::all("SELECT * FROM jobs WHERE status IN ('running','review','queued','pending_approval') ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'review' THEN 1 ELSE 2 END, position", &[]);
     let recent = db::all("SELECT * FROM jobs WHERE status NOT IN ('running','review','queued','pending_approval') ORDER BY COALESCE(finished_at, created_at) DESC LIMIT 100", &[]);
-    json!({ "active": active, "recent": recent, "paused": get_setting("planner_paused", "0") == "1" })
+    let active: Vec<Value> = active.into_iter().map(|mut j| {
+        if s(&j, "status") == "running" {
+            j["step"] = os(&j, "thread_id").and_then(|t| db::get("SELECT content FROM messages WHERE thread_id = ?1 AND kind = 'tool_use' AND created_at >= ?2 ORDER BY id DESC LIMIT 1", &[&t, &i(&j, "started_at")]))
+                .and_then(|m| serde_json::from_str(&s(&m, "content")).ok()).unwrap_or(Value::Null);
+        }
+        j
+    }).collect();
+    json!({ "active": active, "recent": recent, "paused": get_setting("planner_paused", "0") == "1", "at_once": at_once() })
 }
+
+/// How many tickets are worked on at the same time. Until it is chosen: as many as ran before there was a choice, one for
+/// each project up to the earlier setting.
+pub fn at_once() -> usize {
+    let set = get_setting("at_once", "").parse::<usize>().ok();
+    set.unwrap_or_else(|| {
+        let projects = db::get("SELECT COUNT(*) AS n FROM pipelines WHERE enabled = 1", &[]).map(|r| i(&r, "n")).unwrap_or(1).max(1) as usize;
+        projects.min(get_setting("max_parallel_jobs", "3").parse().unwrap_or(3))
+    }).clamp(1, 5)
+}
+pub fn set_at_once(n: i64) { db::set_setting("at_once", &n.clamp(1, 5).to_string()); changed(); kick(); }
 
 /// Finished jobs, one page at a time, with search (title, ticket, branch, error) and filters.
 /// WHERE clause (and its arguments) for finished jobs matching the History search and filters.
@@ -168,23 +186,73 @@ fn known_priority(pipeline: &str, issue: &str) -> Option<String> {
 
 pub struct NewJob { pub pipeline_id: String, pub kind: String, pub source_key: String, pub issue_key: String, pub title: String, pub url: Option<String>, pub payload: Value, pub manual: bool, pub priority: Option<String> }
 
+/// Held while a waiting card's comments change or a job starts, so that no comment gets lost between the two.
+static CARDS: Mutex<()> = Mutex::new(());
+
+/// Work on comments: from Jira, from pull requests, or (once a card has both) from either.
+fn is_comments(kind: &str) -> bool { ["jira_comment", "pr_comment", "comments"].contains(&kind) }
+/// Finished work that waits for a review or only has to be pushed: it takes no new comments.
+fn is_held(job: &Value) -> bool { serde_json::from_str::<Value>(&s(job, "payload")).is_ok_and(|p| p["held"].is_object()) }
+
+/// A job's comments, each with where it was written (`src`), so that comments from several places fit on one card.
+fn tagged(kind: &str, payload: &Value, url: Option<&str>) -> Vec<Value> {
+    payload["comments"].as_array().cloned().unwrap_or_default().into_iter().map(|mut c| {
+        if is_comments(kind) && !c["src"].is_object() { c["src"] = json!({ "kind": kind, "url": url, "pr_url": payload["pr_url"], "repo": payload["repo"] }); }
+        c
+    }).collect()
+}
+fn card_comments(job: &Value) -> Vec<Value> { tagged(&s(job, "type"), &serde_json::from_str(&s(job, "payload")).unwrap_or(json!({})), os(job, "url").as_deref()) }
+
+/// Puts these comments on a waiting card; its type and link follow from where they were written.
+fn write_card(job: &Value, comments: Vec<Value>) {
+    let mut kind = s(job, "type");
+    let mut url = os(job, "url");
+    if is_comments(&kind) {
+        let jira = comments.iter().filter(|c| s(&c["src"], "kind") == "jira_comment").count();
+        kind = if jira == 0 { "pr_comment" } else if jira == comments.len() { "jira_comment" } else { "comments" }.into();
+        // The ticket when it has Jira comments, else the pull request.
+        url = comments.iter().find(|c| jira == 0 || s(&c["src"], "kind") == "jira_comment").and_then(|c| os(&c["src"], "url")).or(url);
+    }
+    let n = comments.len();
+    let mut pl: Value = serde_json::from_str(&s(job, "payload")).unwrap_or(json!({}));
+    pl["comments"] = Value::Array(comments);
+    db::run("UPDATE jobs SET payload = ?1, title = ?2, type = ?3, url = ?4 WHERE id = ?5", &[&pl.to_string(), &format!("{}: {n} new comment{}", s(job, "issue_key"), if n == 1 { "" } else { "s" }), &kind, &url, &s(job, "id")]);
+}
+
+/// Joins waiting comment cards of the same ticket: ones from before they shared a card, or one that waits again.
+fn join_cards() {
+    let _cards = CARDS.lock().unwrap();
+    let mut kept: Vec<Value> = vec![];
+    // Work that had already started keeps its card.
+    for w in db::all("SELECT * FROM jobs WHERE status IN ('queued','pending_approval') AND type IN ('jira_comment','pr_comment','comments') ORDER BY started_at IS NULL, position", &[]) {
+        if is_held(&w) { continue; }
+        let into = kept.iter().find(|k| ["pipeline_id", "issue_key", "status"].iter().all(|f| k[*f] == w[*f])).map(|k| s(k, "id"));
+        let Some(k) = into.filter(|_| w["started_at"].is_null()).and_then(|id| get(&id)) else { kept.push(w); continue };
+        let (id, old) = (s(&k, "id"), s(&w, "id"));
+        let mut all = card_comments(&k);
+        all.extend(card_comments(&w));
+        write_card(&k, all);
+        db::run("UPDATE jobs SET position = MIN(position, ?1) WHERE id = ?2", &[&w["position"].as_f64().unwrap_or(f64::MAX), &id]);
+        db::run("UPDATE inbox SET job_id = ?1 WHERE job_id = ?2", &[&id, &old]);
+        db::run("DELETE FROM jobs WHERE id = ?1", &[&old]);
+    }
+}
+
 pub fn enqueue(j: NewJob) -> R<Value> {
     let p = pipelines::get(&j.pipeline_id).ok_or_else(|| anyhow::anyhow!("Project not found"))?;
-    // Fold follow-up comments into an already-waiting job for the same work item instead of queueing duplicates.
-    if ["jira_comment", "pr_comment", "review_feedback"].contains(&j.kind.as_str()) {
-        // Only comments of the same pull request go together. What you approved never joins a job that isn't.
-        if let Some(w) = db::all("SELECT * FROM jobs WHERE pipeline_id = ?1 AND issue_key = ?2 AND type = ?3 AND (status = 'queued' OR (status = 'pending_approval' AND ?4 = 0))", &[&j.pipeline_id, &j.issue_key, &j.kind, &j.manual])
-            .into_iter().find(|w| serde_json::from_str::<Value>(&s(w, "payload")).is_ok_and(|p| s(&p, "pr_url") == s(&j.payload, "pr_url"))) {
-            let mut pl: Value = serde_json::from_str(&s(&w, "payload")).unwrap_or(json!({}));
-            let mut all = pl["comments"].as_array().cloned().unwrap_or_default();
-            all.extend(j.payload["comments"].as_array().cloned().unwrap_or_default());
-            let n = all.len();
-            pl["comments"] = Value::Array(all);
-            db::run("UPDATE jobs SET payload = ?1, title = ?2 WHERE id = ?3", &[&pl.to_string(), &format!("{}: {n} new comments", j.issue_key), &s(&w, "id")]);
-            if b(&j.payload, "needs_approval") { db::run("UPDATE jobs SET status = 'pending_approval' WHERE id = ?1", &[&s(&w, "id")]); }
-            changed();
-            return Ok(get(&s(&w, "id")).unwrap());
-        }
+    let _cards = CARDS.lock().unwrap();
+    // New comments join the ticket's waiting card, wherever they were written: one ticket, one card.
+    // What you approved never joins a job that isn't.
+    let same = |w: &Value| if is_comments(&j.kind) { is_comments(&s(w, "type")) } else { j.kind == "review_feedback" && s(w, "type") == j.kind };
+    if let Some(w) = db::all("SELECT * FROM jobs WHERE pipeline_id = ?1 AND issue_key = ?2 AND (status = 'queued' OR (status = 'pending_approval' AND ?3 = 0)) ORDER BY position", &[&j.pipeline_id, &j.issue_key, &j.manual])
+        .into_iter().find(|w| same(w) && !is_held(w)) {
+        let id = s(&w, "id");
+        let mut all = card_comments(&w);
+        all.extend(tagged(&j.kind, &j.payload, j.url.as_deref()));
+        write_card(&w, all);
+        if b(&j.payload, "needs_approval") { db::run("UPDATE jobs SET status = 'pending_approval' WHERE id = ?1", &[&id]); }
+        changed();
+        return Ok(get(&id).unwrap());
     }
     let id = uid("job_");
     let status = if (b(&p, "auto_start") && !b(&j.payload, "needs_approval")) || j.manual { "queued" } else { "pending_approval" };
@@ -200,14 +268,10 @@ pub fn enqueue(j: NewJob) -> R<Value> {
 
 /// Takes one approved comment out of a waiting job (its decision was taken back); a job left without comments goes away.
 pub fn drop_comment(job: &Value, inbox_id: &str) -> R<()> {
-    let id = s(job, "id");
-    let mut pl: Value = serde_json::from_str(&s(job, "payload")).unwrap_or(json!({}));
-    let rest: Vec<Value> = pl["comments"].as_array().cloned().unwrap_or_default().into_iter().filter(|c| s(c, "inbox") != inbox_id).collect();
-    let n = rest.len();
-    pl["comments"] = json!(rest);
-    let done = if n == 0 { db::run("DELETE FROM jobs WHERE id = ?1 AND status IN ('queued','pending_approval')", &[&id]) }
-        else { db::run("UPDATE jobs SET payload = ?1, title = ?2 WHERE id = ?3 AND status IN ('queued','pending_approval')", &[&pl.to_string(), &format!("{}: {n} new comment{}", s(job, "issue_key"), if n == 1 { "" } else { "s" }), &id]) };
-    if done.0 == 0 { anyhow::bail!("Work on this comment has already started"); }
+    let _cards = CARDS.lock().unwrap();
+    let job = get(&s(job, "id")).filter(|j| ["queued", "pending_approval"].contains(&s(j, "status").as_str())).ok_or_else(|| anyhow::anyhow!("Work on this comment has already started"))?;
+    let rest: Vec<Value> = card_comments(&job).into_iter().filter(|c| s(c, "inbox") != inbox_id).collect();
+    if rest.is_empty() { db::run("DELETE FROM jobs WHERE id = ?1", &[&s(&job, "id")]); } else { write_card(&job, rest); }
     changed();
     Ok(())
 }
@@ -264,6 +328,7 @@ pub fn action(id: &str, action: &str) -> R<()> {
         }
         _ => {}
     }
+    if action == "approve" || action == "retry" { join_cards(); }
     changed();
     kick();
     Ok(())
@@ -271,23 +336,25 @@ pub fn action(id: &str, action: &str) -> R<()> {
 
 pub fn set_paused(p: bool) { db::set_setting("planner_paused", if p { "1" } else { "0" }); changed(); kick(); }
 
-/// Worker loop: wakes every 15 s or when kicked. Starts the first runnable job of every project that is idle,
-/// up to the "max_parallel_jobs" setting. Within a project, jobs run strictly in queue order, except that a job
-/// whose whole AI chain is out of usage lets the next one go first.
+/// Worker loop: wakes every 15 s or when kicked. Starts jobs in queue order while there is room (see
+/// `at_once`), except that a job whose ticket is being worked on, or whose whole AI chain is out of usage, lets the next go first.
 pub async fn worker() {
     db::run("UPDATE jobs SET status = 'queued' WHERE status = 'running'", &[]);
+    join_cards();
     threads::recover_interrupted();
     loop {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(15), WAKE.notified()).await;
         crate::awake::settled().await;
         if get_setting("planner_paused", "0") == "1" { continue; }
-        let cap = get_setting("max_parallel_jobs", "3").parse::<usize>().unwrap_or(3).max(1);
+        let cap = at_once();
         for job in db::all("SELECT * FROM jobs WHERE status = 'queued' ORDER BY position", &[]) {
             let Some(pid) = os(&job, "pipeline_id") else { continue };
+            let issue = os(&job, "issue_key").unwrap_or(s(&job, "source_key"));
+            let ticket = format!("{pid}:{issue}");
             {
                 let busy = BUSY.lock().unwrap();
                 if busy.len() >= cap { break; }
-                if busy.contains(&pid) { continue; }
+                if busy.contains(&ticket) { continue; }
             }
             // Comments you decide on one by one still go to the agent together.
             if let Some(note) = crate::inbox::hold(&job) {
@@ -311,7 +378,6 @@ pub async fn worker() {
                 continue;
             }
             // The agent is answering a message in this ticket's thread: this job goes after that; others can go first.
-            let issue = os(&job, "issue_key").unwrap_or(s(&job, "source_key"));
             if work_item(&pid, &issue).and_then(|w| os(&w, "thread_id")).is_some_and(|t| threads::replying(&t)) {
                 let note = "Waiting for the agent to finish replying in this ticket's thread";
                 if os(&job, "error").as_deref() != Some(note) {
@@ -320,10 +386,14 @@ pub async fn worker() {
                 }
                 continue;
             }
-            BUSY.lock().unwrap().insert(pid.clone());
+            BUSY.lock().unwrap().insert(ticket.clone());
             // Cancelled or taken back since the list was read: it doesn't start. Changed since then: it starts as it is now.
-            let claimed = db::run("UPDATE jobs SET status = 'running', started_at = ?1, error = NULL WHERE id = ?2 AND status = 'queued'", &[&now(), &s(&job, "id")]).0 == 1;
-            let Some(job) = get(&s(&job, "id")).filter(|_| claimed) else { BUSY.lock().unwrap().remove(&pid); continue };
+            let claimed = {
+                let _cards = CARDS.lock().unwrap();
+                let ok = db::run("UPDATE jobs SET status = 'running', started_at = ?1, error = NULL WHERE id = ?2 AND status = 'queued'", &[&now(), &s(&job, "id")]).0 == 1;
+                get(&s(&job, "id")).filter(|_| ok)
+            };
+            let Some(job) = claimed else { BUSY.lock().unwrap().remove(&ticket); continue };
             changed();
             tauri::async_runtime::spawn(async move {
                 let id = s(&job, "id");
@@ -338,9 +408,9 @@ pub async fn worker() {
                     bus::log("error", format!("Job \"{}\" failed: {e}", s(&job, "title")));
                     db::run("UPDATE jobs SET status = 'failed', error = ?1, finished_at = ?2 WHERE id = ?3", &[&e.to_string(), &now(), &id]);
                 }
-                BUSY.lock().unwrap().remove(&pid);
+                BUSY.lock().unwrap().remove(&ticket);
                 changed();
-                kick(); // look for this project's next job right away
+                kick(); // look for the next job right away
             });
         }
     }
@@ -468,7 +538,7 @@ pub async fn add_ticket_repo(pid: &str, issue: &str, repo: &Value) -> R<std::pat
 async fn starting_repo(p: &Value, atl: Option<&Value>, issue_key: &str, kind: &str) -> Option<Value> {
     let repos: Vec<Value> = pipelines::repos_of(p).iter().filter_map(|r| git::get_repo(r)).collect();
     let default = os(p, "repo_id").and_then(|r| git::get_repo(&r)).or_else(|| repos.first().cloned());
-    if repos.len() < 2 || !(kind == "jira_issue" || kind == "jira_comment") { return default; }
+    if repos.len() < 2 || !(kind == "jira_issue" || kind == "jira_comment" || kind == "comments") { return default; }
     let Some(a) = atl else { return default };
     let Ok(issue) = atlassian::get_issue(a, issue_key).await else { return default };
     let mut tags: Vec<String> = vec![];
@@ -691,7 +761,7 @@ You are working in a dedicated git worktree of {} at {wt_s} on branch \"{branch}
     let commit_msg = if kind == "jira_issue" || kind == "confluence_task" { format!("{issue_key}: {short_title}") }
         else if merge_only { format!("{issue_key}: update from {}", os(&payload, "from").unwrap_or_else(|| "base".into())) }
         else if kind == "build_failed" { format!("{issue_key}: fix the build") }
-        else { format!("{issue_key}: address {} comments", if kind != "jira_comment" { "review" } else { "ticket" }) };
+        else { format!("{issue_key}: address {}comments", match kind.as_str() { "jira_comment" => "ticket ", "comments" => "", _ => "review " }) };
     let comment_updates = get_setting("jira_comment_updates", "1") == "1";
     let mut list = work_item(&pid, &issue_key).map(|w| ticket_repos(&w)).unwrap_or_default(); // re-read: the agent may have added repos
     let mut failed: Vec<String> = vec![];
@@ -847,9 +917,10 @@ Finish with a short summary of how you resolved each file.", rows.join("\n"));
         if let Err(err) = step { failed.push(format!("{}: {err}", s(&r, "label"))); }
     }
     if let Some(a) = &atl {
-        if comment_updates && (kind == "jira_issue" || kind == "jira_comment") {
+        let asked_in_jira = kind == "jira_comment" || kind == "comments";
+        if comment_updates && (kind == "jira_issue" || asked_in_jira) {
             for url in &opened { if let Err(e) = jira_note(a, &issue_key, "Opened a pull request:", Some(url)).await { bus::log("warn", format!("Jira comment failed: {e}")); } }
-            if kind == "jira_comment" { for url in &updated { let _ = jira_note(a, &issue_key, "Pushed an update for the new comments:", Some(url)).await; } }
+            if asked_in_jira { for url in &updated { let _ = jira_note(a, &issue_key, "Pushed an update for the new comments:", Some(url)).await; } }
         }
     }
     let all_prs: Vec<String> = list.iter().filter_map(|e| os(e, "pr_url")).collect();
@@ -1054,38 +1125,58 @@ fn quoted(t: &str) -> String {
 /// A name, title or path written by others, for one line of a prompt.
 fn field(v: &Value, k: &str) -> String { quoted(&truncate(&s(v, k).split_whitespace().collect::<Vec<_>>().join(" "), 400)) }
 
+#[cfg(test)]
+pub async fn comments_prompt(job: &Value) -> R<(String, String)> {
+    build_context(&s(job, "type"), &s(job, "issue_key"), &s(job, "pipeline_id"), None, &serde_json::from_str(&s(job, "payload"))?, None).await
+}
+
 async fn build_context(kind: &str, issue_key: &str, pid: &str, atl: Option<&Value>, payload: &Value, existing: Option<&Value>) -> R<(String, String)> {
     let comments = payload["comments"].as_array().cloned().unwrap_or_default();
     match kind {
-        "jira_issue" | "jira_comment" => {
+        "jira_issue" => {
             let a = atl.ok_or_else(|| anyhow::anyhow!("Project has no Atlassian account"))?;
             let issue = atlassian::get_issue(a, issue_key).await?;
             let all = issue["comments"].as_array().cloned().unwrap_or_default();
             // Comments that exist now are part of this prompt; don't turn them into follow-up jobs later.
             // (Work on comments holds only the approved ones: a newer one still has to be shown.)
-            if kind == "jira_issue" {
-                for c in &all { mark_seen(&format!("jiracomment:{pid}"), &s(c, "id")); }
-                let mut ctx = format!("You are assigned Jira ticket {}: {}\nType: {} · Priority: {} · Status: {} · Reporter: {}\nURL: {}\n\n<ticket_description>\n{}\n</ticket_description>\n",
-                    s(&issue, "key"), field(&issue, "summary"), field(&issue, "type"), field(&issue, "priority"), field(&issue, "status"), field(&issue, "reporter"), s(&issue, "url"),
-                    { let d = quoted(&html_to_text(&s(&issue, "descriptionHtml"))); if d.is_empty() { "(no description)".into() } else { d } });
-                if !all.is_empty() {
-                    ctx += &format!("\n<ticket_comments>\n{}\n</ticket_comments>\n", all.iter().map(|c| format!("{} ({}): {}", field(c, "author"), field(c, "created"), quoted(&html_to_text(&s(c, "html"))))).collect::<Vec<_>>().join("\n\n"));
-                }
-                Ok((ctx, format!("Work on {}: {}", s(&issue, "key"), s(&issue, "summary"))))
-            } else {
-                Ok((format!("New comments were added to Jira ticket {} ({}), which you already worked on in this branch.\n<new_comments>\n{}\n</new_comments>\nAddress what they ask for (if they ask for code changes), building on your existing work in this branch.",
-                    s(&issue, "key"), field(&issue, "summary"), comments.iter().map(|c| format!("{} ({}): {}", field(c, "author"), field(c, "created"), quoted(&s(c, "text")))).collect::<Vec<_>>().join("\n\n")),
-                    format!("New Jira comments on {}:\n{}", s(&issue, "key"), comments.iter().map(|c| format!("• {}: {}", s(c, "author"), clip(&s(c, "text"), 200))).collect::<Vec<_>>().join("\n"))))
+            for c in &all { mark_seen(&format!("jiracomment:{pid}"), &s(c, "id")); }
+            let mut ctx = format!("You are assigned Jira ticket {}: {}\nType: {} · Priority: {} · Status: {} · Reporter: {}\nURL: {}\n\n<ticket_description>\n{}\n</ticket_description>\n",
+                s(&issue, "key"), field(&issue, "summary"), field(&issue, "type"), field(&issue, "priority"), field(&issue, "status"), field(&issue, "reporter"), s(&issue, "url"),
+                { let d = quoted(&html_to_text(&s(&issue, "descriptionHtml"))); if d.is_empty() { "(no description)".into() } else { d } });
+            if !all.is_empty() {
+                ctx += &format!("\n<ticket_comments>\n{}\n</ticket_comments>\n", all.iter().map(|c| format!("{} ({}): {}", field(c, "author"), field(c, "created"), quoted(&html_to_text(&s(c, "html"))))).collect::<Vec<_>>().join("\n\n"));
             }
+            Ok((ctx, format!("Work on {}: {}", s(&issue, "key"), s(&issue, "summary"))))
         }
-        "pr_comment" => {
-            let fmt = |c: &Value| {
-                let loc = os(c, "path").map(|_| format!(" on {}{}", field(c, "path"), os(c, "line").map(|l| format!(":{l}")).unwrap_or_default())).unwrap_or_default();
-                format!("{}{loc}: {}", field(c, "author"), quoted(&s(c, "body")))
-            };
-            Ok((format!("Reviewers left comments on your pull request {} for {issue_key}.\n<review_comments>\n{}\n</review_comments>\nAddress each comment with code changes where appropriate. In your final message, list each comment and what you did about it.",
-                os(payload, "pr_url").map(|u| format!("{u}{}", os(payload, "repo").map(|r| format!(" (repository {r})")).unwrap_or_default())).or_else(|| existing.and_then(|w| os(w, "pr_url"))).unwrap_or_default(), comments.iter().map(fmt).collect::<Vec<_>>().join("\n\n")),
-                format!("Review comments on PR:\n{}", comments.iter().map(|c| format!("• {}{}: {}", s(c, "author"), os(c, "path").map(|p| format!(" ({p})")).unwrap_or_default(), clip(&s(c, "body"), 200))).collect::<Vec<_>>().join("\n"))))
+        // One card can hold comments from Jira and from several pull requests: a section for each.
+        "jira_comment" | "pr_comment" | "comments" => {
+            let (jira, prs): (Vec<Value>, Vec<Value>) = tagged(kind, payload, None).into_iter().partition(|c| s(&c["src"], "kind") == "jira_comment");
+            let mut parts: Vec<(String, String)> = vec![];
+            if !jira.is_empty() {
+                let a = atl.ok_or_else(|| anyhow::anyhow!("Project has no Atlassian account"))?;
+                let issue = atlassian::get_issue(a, issue_key).await?;
+                parts.push((format!("New comments were added to Jira ticket {} ({}), which you already worked on in this branch.\n<new_comments>\n{}\n</new_comments>\nAddress what they ask for (if they ask for code changes), building on your existing work in this branch.",
+                    s(&issue, "key"), field(&issue, "summary"), jira.iter().map(|c| format!("{} ({}): {}", field(c, "author"), field(c, "created"), quoted(&s(c, "text")))).collect::<Vec<_>>().join("\n\n")),
+                    format!("New Jira comments on {}:\n{}", s(&issue, "key"), jira.iter().map(|c| format!("• {}: {}", s(c, "author"), clip(&s(c, "text"), 200))).collect::<Vec<_>>().join("\n"))));
+            }
+            let mut by: Vec<(String, Vec<Value>)> = vec![];
+            for c in prs {
+                let pr = s(&c["src"], "pr_url");
+                match by.iter_mut().find(|x| x.0 == pr) { Some(x) => x.1.push(c), None => by.push((pr, vec![c])) }
+            }
+            let several = by.len() > 1;
+            for (pr, list) in &by {
+                let fmt = |c: &Value| {
+                    let loc = os(c, "path").map(|_| format!(" on {}{}", field(c, "path"), os(c, "line").map(|l| format!(":{l}")).unwrap_or_default())).unwrap_or_default();
+                    format!("{}{loc}: {}", field(c, "author"), quoted(&s(c, "body")))
+                };
+                let repo = os(&list[0]["src"], "repo").map(|r| format!(" (repository {r})")).unwrap_or_default();
+                let link = if pr.is_empty() { existing.and_then(|w| os(w, "pr_url")).unwrap_or_default() } else { format!("{pr}{repo}") };
+                parts.push((format!("Reviewers left comments on your pull request {link} for {issue_key}.\n<review_comments>\n{}\n</review_comments>\nAddress each comment with code changes where appropriate. In your final message, list each comment and what you did about it.", list.iter().map(fmt).collect::<Vec<_>>().join("\n\n")),
+                    format!("Review comments on PR{}:\n{}", if several { repo.as_str() } else { "" }, list.iter().map(|c| format!("• {}{}: {}", s(c, "author"), os(c, "path").map(|p| format!(" ({p})")).unwrap_or_default(), clip(&s(c, "body"), 200))).collect::<Vec<_>>().join("\n"))));
+            }
+            let (ctx, shown): (Vec<String>, Vec<String>) = parts.into_iter().unzip();
+            Ok((ctx.join("\n\n"), shown.join("\n\n")))
         }
         "build_failed" => {
             let builds = payload["builds"].as_array().cloned().unwrap_or_default();
