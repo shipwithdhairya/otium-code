@@ -1,6 +1,6 @@
 [package]
 name = "agentdeck"
-version = "0.16.2"
+version = "0.16.3"
 license = "Apache-2.0"
 description = "Otium Code - multi-account Claude/Codex workbench with Jira, Confluence, git and cloud routing"
 edition = "2021"

@@ -12,8 +12,13 @@ pub struct New<'a> { pub pipeline_id: &'a str, pub issue_key: &'a str, pub kind:
 
 /// Text without characters nobody can see. The agent gets what is stored here, so it must be what the user read.
 fn visible(t: &str) -> String {
-    t.chars().filter(|c| !matches!(*c as u32, 0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B | 0x200E | 0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0xE0000..=0xE0FFF)
-        && (!c.is_control() || matches!(c, '\n' | '\r' | '\t'))).collect()
+    let unseen = |c: char| matches!(c as u32, 0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B | 0x200E | 0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x2800 | 0x3164
+        | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
+    let kept: Vec<char> = t.chars().filter(|c| !unseen(*c)).collect();
+    // Joiners belong inside some emoji and scripts: one at a time, between two characters that aren't plain Latin.
+    let joiner = |c: char| matches!(c, '\u{200C}' | '\u{200D}');
+    let side = |n: Option<usize>| n.and_then(|n| kept.get(n)).is_some_and(|c| !c.is_ascii() && !c.is_whitespace() && !joiner(*c));
+    kept.iter().enumerate().filter(|(n, c)| !joiner(**c) || (side(n.checked_sub(1)) && side(Some(n + 1)))).map(|(_, c)| *c).collect()
 }
 
 /// Whether a path written by others only goes down from where it starts: no "..", drive, or \\server, which Windows
@@ -146,6 +151,10 @@ mod tests {
     }
     #[test]
     fn unseen_characters_are_dropped() {
+        // Variation selectors, runs of joiners and blank characters can carry a message too.
+        assert_eq!(visible("a\u{FE00}\u{FE0F}\u{FE01}b\u{200D}\u{200C}\u{200D}c\u{2800}d\u{200D}"), "abcd");
+        assert_eq!(visible("\u{1F469}\u{200D}\u{200D}\u{200C}\u{1F4BB}"), "\u{1F469}\u{1F4BB}");
+        assert_eq!(visible("\u{0645}\u{06CC}\u{200C}\u{062E}"), "\u{0645}\u{06CC}\u{200C}\u{062E}");
         assert_eq!(visible("ok\u{E0041}\u{E0042}\u{200B}\u{202E}\n\tdone \u{1F469}\u{200D}\u{1F4BB} é"), "ok\n\tdone \u{1F469}\u{200D}\u{1F4BB} é");
     }
 }

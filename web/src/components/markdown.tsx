@@ -57,6 +57,8 @@ export function Markdown({ text, className = '' }: { text?: string | null; class
   return <div className={`md ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
+const LANGS = 'bash|c|cpp|cs|csharp|css|diff|dockerfile|go|graphql|html|java|javascript|js|json|jsx|kotlin|php|powershell|python|py|ruby|rust|rs|scss|sh|shell|sql|suggestion|swift|text|toml|ts|tsx|typescript|vue|xml|yaml|yml';
+
 /**
  * Whether formatting would hide some of the text: HTML comments, link addresses, titles, extra table cells…
  * Such text is shown as it was written where the reader decides what an agent gets.
@@ -66,8 +68,8 @@ export function hidesText(text: string) {
   const seen = new Map<string, number>();
   const d = new DOMParser().parseFromString(mdHtml(text).replace(/<br\s*\/?>/gi, ' '), 'text/html');
   for (const w of words(d.body.textContent ?? '')) seen.set(w, (seen.get(w) ?? 0) + 1);
-  // The number of a list item and the language of a code block aren't text.
-  const raw = text.replace(/^(\s*)\d{1,3}[.)](?=\s)/gm, '$1').replace(/^(\s*(?:```|~~~))[\w+#-]{1,15}[ \t]*$/gm, '$1');
+  // The number of a list item and the language of a code block aren't text. Any other word after ``` is.
+  const raw = text.replace(/^(\s*)\d{1,3}[.)](?=\s)/gm, '$1').replace(new RegExp('^([ \\t]*(?:```|~~~))(?:' + LANGS + ')[ \\t]*$', 'gim'), '$1');
   return words(raw).some((w) => { const n = seen.get(w) ?? 0; seen.set(w, n - 1); return n < 1; });
 }
 
