@@ -172,7 +172,9 @@ pub fn enqueue(j: NewJob) -> R<Value> {
     let p = pipelines::get(&j.pipeline_id).ok_or_else(|| anyhow::anyhow!("Project not found"))?;
     // Fold follow-up comments into an already-waiting job for the same work item instead of queueing duplicates.
     if ["jira_comment", "pr_comment", "review_feedback"].contains(&j.kind.as_str()) {
-        if let Some(w) = db::get("SELECT * FROM jobs WHERE pipeline_id = ?1 AND issue_key = ?2 AND type = ?3 AND status IN ('queued','pending_approval')", &[&j.pipeline_id, &j.issue_key, &j.kind]) {
+        // Only comments of the same pull request go together. What you approved never joins a job that isn't.
+        if let Some(w) = db::all("SELECT * FROM jobs WHERE pipeline_id = ?1 AND issue_key = ?2 AND type = ?3 AND (status = 'queued' OR (status = 'pending_approval' AND ?4 = 0))", &[&j.pipeline_id, &j.issue_key, &j.kind, &j.manual])
+            .into_iter().find(|w| serde_json::from_str::<Value>(&s(w, "payload")).is_ok_and(|p| s(&p, "pr_url") == s(&j.payload, "pr_url"))) {
             let mut pl: Value = serde_json::from_str(&s(&w, "payload")).unwrap_or(json!({}));
             let mut all = pl["comments"].as_array().cloned().unwrap_or_default();
             all.extend(j.payload["comments"].as_array().cloned().unwrap_or_default());
@@ -194,6 +196,20 @@ pub fn enqueue(j: NewJob) -> R<Value> {
     changed();
     kick();
     Ok(get(&id).unwrap())
+}
+
+/// Takes one approved comment out of a waiting job (its decision was taken back); a job left without comments goes away.
+pub fn drop_comment(job: &Value, inbox_id: &str) -> R<()> {
+    let id = s(job, "id");
+    let mut pl: Value = serde_json::from_str(&s(job, "payload")).unwrap_or(json!({}));
+    let rest: Vec<Value> = pl["comments"].as_array().cloned().unwrap_or_default().into_iter().filter(|c| s(c, "inbox") != inbox_id).collect();
+    let n = rest.len();
+    pl["comments"] = json!(rest);
+    let done = if n == 0 { db::run("DELETE FROM jobs WHERE id = ?1 AND status IN ('queued','pending_approval')", &[&id]) }
+        else { db::run("UPDATE jobs SET payload = ?1, title = ?2 WHERE id = ?3 AND status IN ('queued','pending_approval')", &[&pl.to_string(), &format!("{}: {n} new comment{}", s(job, "issue_key"), if n == 1 { "" } else { "s" }), &id]) };
+    if done.0 == 0 { anyhow::bail!("Work on this comment has already started"); }
+    changed();
+    Ok(())
 }
 
 /// The branch a ticket's branch is created from (None: the repo's base branch). Only before its branch exists.
@@ -273,6 +289,14 @@ pub async fn worker() {
                 if busy.len() >= cap { break; }
                 if busy.contains(&pid) { continue; }
             }
+            // Comments you decide on one by one still go to the agent together.
+            if let Some(note) = crate::inbox::hold(&job) {
+                if os(&job, "error").as_deref() != Some(note) {
+                    db::run("UPDATE jobs SET error = ?1 WHERE id = ?2", &[&note, &s(&job, "id")]);
+                    changed();
+                }
+                continue;
+            }
             let chain = pipelines::get(&pid).map(|p| pipelines::chain(&p)).unwrap_or_default();
             // An approved push needs no AI account.
             if approved_trees(&job).is_none() && threads::first_available(&chain).is_none() {
@@ -297,7 +321,9 @@ pub async fn worker() {
                 continue;
             }
             BUSY.lock().unwrap().insert(pid.clone());
-            db::run("UPDATE jobs SET status = 'running', started_at = ?1, error = NULL WHERE id = ?2", &[&now(), &s(&job, "id")]);
+            // Cancelled or taken back since the list was read: it doesn't start. Changed since then: it starts as it is now.
+            let claimed = db::run("UPDATE jobs SET status = 'running', started_at = ?1, error = NULL WHERE id = ?2 AND status = 'queued'", &[&now(), &s(&job, "id")]).0 == 1;
+            let Some(job) = get(&s(&job, "id")).filter(|_| claimed) else { BUSY.lock().unwrap().remove(&pid); continue };
             changed();
             tauri::async_runtime::spawn(async move {
                 let id = s(&job, "id");
@@ -1036,8 +1062,9 @@ async fn build_context(kind: &str, issue_key: &str, pid: &str, atl: Option<&Valu
             let issue = atlassian::get_issue(a, issue_key).await?;
             let all = issue["comments"].as_array().cloned().unwrap_or_default();
             // Comments that exist now are part of this prompt; don't turn them into follow-up jobs later.
-            for c in &all { mark_seen(&format!("jiracomment:{pid}"), &s(c, "id")); }
+            // (Work on comments holds only the approved ones: a newer one still has to be shown.)
             if kind == "jira_issue" {
+                for c in &all { mark_seen(&format!("jiracomment:{pid}"), &s(c, "id")); }
                 let mut ctx = format!("You are assigned Jira ticket {}: {}\nType: {} · Priority: {} · Status: {} · Reporter: {}\nURL: {}\n\n<ticket_description>\n{}\n</ticket_description>\n",
                     s(&issue, "key"), field(&issue, "summary"), field(&issue, "type"), field(&issue, "priority"), field(&issue, "status"), field(&issue, "reporter"), s(&issue, "url"),
                     { let d = quoted(&html_to_text(&s(&issue, "descriptionHtml"))); if d.is_empty() { "(no description)".into() } else { d } });

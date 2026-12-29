@@ -149,15 +149,17 @@ HTTP server or open port, so a web browser can't reach it.
   projects run side by side, up to *Projects Worked On at Once* in Settings (default 3). Drag to reorder, or use
   *Sort by Jira Priority* to undo manual moves. A job that can't start because every AI account of its project is at
   its usage limit says so on its row, with the account, its usage and when it resets.
-  Pollers fill it with:
-  - new Jira tickets assigned to you
-  - new comments on tickets Otium Code already worked on
-  - Confluence tasks assigned to you
-  - review comments on the PRs Otium Code opened
+  Pollers fill it with new Jira tickets and Confluence tasks assigned to you, and with the comments you choose to
+  start work on.
 
   For each job Otium Code creates an isolated git worktree and branch, then runs the agent through the rule's
   account chain. It then commits, pushes with the repo's git account, opens or updates the PR, and comments the
   link on the Jira ticket. Follow-ups reuse the same branch, PR and conversation.
+- **Comments.** New comments on tickets Otium Code already worked on, and on the PRs it opened, wait on the Comments
+  page. They come one at a time, with the lines of code they are about. **Start Work** sends one to the Planner,
+  **No Action** puts it aside, and **Go Back** takes the last decision back (work that has started stays). Nothing
+  starts before you decide, also in projects with auto-start. Comments you approve on the same PR go to the agent
+  together: the work waits up to two minutes for your decision on that ticket's other comments.
 - **Cloud accounts.** Link a repo to the AWS / GCP / Azure accounts it's deployed to. Agents working on that repo get
   exactly those accounts:
   - AWS: as named profiles in a private config, copied from your `~/.aws` (SSO works) or built from access keys.
@@ -167,7 +169,7 @@ HTTP server or open port, so a web browser can't reach it.
   so give production accounts read-only credentials.
 
 - **Keyboard.** `Ctrl K` opens the command menu: jump to any thread or planner job, start a new thread, check Jira
-  now, or pause the planner. `Ctrl N` starts a new thread, and `Ctrl 1`–`Ctrl 8` switch between the pages.
+  now, or pause the planner. `Ctrl N` starts a new thread, and `Ctrl 1`–`Ctrl 9` switch between the pages.
   Every row and control works with Tab and Enter, `Alt ↑/↓` moves a waiting job, and `?` lists all shortcuts.
 
 - **Themes.** Settings → Appearance has 14 themes: two light (Daylight, the default, and Paper Sand) and twelve dark,
@@ -206,14 +208,14 @@ Everything is stored in `%USERPROFILE%\.agentdeck` (override with `AGENTDECK_HOM
 ## Safety notes
 
 - New projects start with a **baseline**: work that already exists when you connect a project is recorded, not queued.
-  Only new tickets and comments start jobs.
+  Only new tickets start jobs by themselves. New comments always wait for your decision.
 - Projects default to **auto-start**. Turn it off per project to require approval in the Planner.
 - **Edit files only** permission blocks agents from running arbitrary commands. **Full access** lets them run
   tests and tools unattended.
 - Ticket and comment text is passed to the agent as data, with instructions not to treat it as commands. Anyone who
   can write to your tickets can still influence what the agent does. Restrict projects with JQL, and prefer approval
-  mode for projects with many external reporters. Pull request comments by people outside the team on a public repo
-  always wait for your approval.
+  mode for projects with many external reporters. Comments always wait for your decision, and on a public GitHub repo
+  those by people outside the team are marked.
 - The command check is a guard rail against mistakes, **not a sandbox**: an agent that can run commands runs them as you.
   It covers Claude and Codex. Codex takes it as a hook that is trusted by its exact fingerprint and for that run only; your
   other hooks still need your own approval in Codex. If this Codex version can't run it, Full Access doesn't start.

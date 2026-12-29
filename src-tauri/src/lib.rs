@@ -11,6 +11,7 @@ mod codex;
 mod db;
 mod git;
 mod guard;
+mod inbox;
 mod graph;
 mod mcp;
 mod md;

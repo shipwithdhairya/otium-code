@@ -1,7 +1,7 @@
 //! Continuously polls Jira (assigned tickets + their comments), Confluence (assigned tasks) and open PRs
-//! (review comments), and feeds anything new into the Planner.
+//! (review comments). New tickets and tasks go into the Planner; new comments wait for the user's decision (inbox.rs).
 use crate::planner::{self, NewJob, MARKER};
-use crate::{atlassian, bus, db, git, pipelines};
+use crate::{atlassian, bus, db, git, inbox, pipelines};
 use crate::db::{get_setting, mark_seen};
 use crate::util::*;
 use once_cell::sync::Lazy;
@@ -74,13 +74,10 @@ async fn poll_pipeline(p: &Value, a: &Value, since: i64) -> R<()> {
                 .filter(|c| !html_to_text(&s(c, "html")).contains(MARKER)).collect();
             if baseline || work.as_ref().and_then(|w| os(w, "branch")).is_none() || fresh.is_empty() { continue; }
             let n = fresh.len();
-            planner::enqueue(NewJob {
-                pipeline_id: pid.clone(), kind: "jira_comment".into(),
-                source_key: format!("{key}#{}", fresh.iter().map(|c| s(c, "id")).collect::<Vec<_>>().join(",")), issue_key: key.clone(),
-                title: format!("{key}: {n} new comment{}", if n > 1 { "s" } else { "" }), url: os(&issue, "url"),
-                payload: json!({ "comments": fresh.iter().map(|c| json!({ "id": c["id"], "author": c["author"], "created": c["created"], "text": html_to_text(&s(c, "html")) })).collect::<Vec<_>>() }),
-                manual: false, priority: os(&issue, "priority"),
-            })?;
+            let new = inbox::New { pipeline_id: &pid, issue_key: &key, kind: "jira_comment", repo_id: None, title: os(&issue, "summary"), url: os(&issue, "url"), priority: os(&issue, "priority"), payload: json!({}) };
+            for c in &fresh { inbox::add(&new, &json!({ "id": c["id"], "author": c["author"], "created": c["created"], "text": html_to_text(&s(c, "html")) })); }
+            let last = &fresh[n - 1];
+            bus::notify(&format!("{n} new comment{} on {key}", if n == 1 { "" } else { "s" }), &format!("{}: {}", s(last, "author"), clip(&html_to_text(&s(last, "html")), 160)), "comments");
         }
     }
     if b(p, "watch_confluence") {
@@ -125,6 +122,7 @@ async fn poll_prs() {
                 if state != "open" {
                     crate::prs::record(&w, &repo, &pr, url.as_deref(), &state, None);
                     planner::set_pr_state(&pid, &issue, &rid, &state, !listed);
+                    inbox::close(&pid, &issue, &rid);
                     bus::log("info", format!("PR for {issue} in {} is {state}; no longer watching it", s(&repo, "label")));
                     return Ok(());
                 }
@@ -138,15 +136,12 @@ async fn poll_prs() {
                 let fresh: Vec<Value> = all.into_iter()
                     .filter(|c| mark_seen(&scope, &s(c, "id"))).filter(|c| !s(c, "body").contains(MARKER)).collect();
                 if fresh.is_empty() { return Ok(()); }
-                let n = fresh.len();
-                // On a public repo anyone can comment: what people outside the team ask for waits for your approval.
-                let outside = fresh.iter().any(|c| !b(c, "team")) && git::is_public(&repo).await;
-                planner::enqueue(NewJob {
-                    pipeline_id: pid.clone(), kind: "pr_comment".into(),
-                    source_key: format!("{issue}#pr{pr}:{}", fresh.iter().map(|c| s(c, "id")).collect::<Vec<_>>().join(",")), issue_key: issue.clone(),
-                    title: format!("{issue}: {n} PR comment{} ({})", if n > 1 { "s" } else { "" }, s(&repo, "label")), url: url.clone(),
-                    payload: json!({ "comments": fresh, "pr_url": url, "repo": s(&repo, "label"), "needs_approval": outside }), manual: false, priority: None,
-                })?;
+                // On a public repo anyone can comment: say so when the writer isn't on the team (only GitHub tells).
+                let public = fresh.iter().any(|c| c["team"] == false) && git::is_public(&repo).await;
+                for c in &fresh {
+                    inbox::add(&inbox::New { pipeline_id: &pid, issue_key: &issue, kind: "pr_comment", repo_id: Some(&rid), title: None, url: url.clone(), priority: None,
+                        payload: json!({ "pr_url": url, "pr_id": pr, "repo": s(&repo, "label"), "outside": public && c["team"] == false }) }, c);
+                }
                 Ok(())
             }.await;
             if let Err(e) = r { bus::log("warn", format!("PR poll for {issue} failed: {e}")); }

@@ -844,7 +844,7 @@ pub async fn pr_comments(repo: &Value, pr: &str) -> R<Vec<Value>> {
     Ok(match s(&g, "provider").as_str() {
         "bitbucket" => arr(api(&g, "GET", &format!("{BB}/repositories/{slug}/pullrequests/{pr}/comments?pagelen=100"), None).await?["values"].clone())
             .into_iter().filter(|c| !b(c, "deleted")).map(|c| json!({ "id": s(&c, "id"), "author": c["user"]["display_name"], "body": bb_names(&s(&c["content"], "raw"), &s(&c["content"], "html")),
-                "path": c["inline"]["path"], "line": if c["inline"]["to"].is_null() { c["inline"]["from"].clone() } else { c["inline"]["to"].clone() }, "created": c["created_on"] })).collect(),
+                "path": c["inline"]["path"], "line": if c["inline"]["to"].is_null() { c["inline"]["from"].clone() } else { c["inline"]["to"].clone() }, "old": c["inline"]["to"].is_null(), "created": c["created_on"] })).collect(),
         "github" => {
             let base = format!("{}/repos/{slug}", gh_api(&g));
             let team = |c: &Value| matches!(s(c, "author_association").as_str(), "OWNER" | "MEMBER" | "COLLABORATOR");

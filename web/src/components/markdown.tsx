@@ -30,7 +30,10 @@ function closeCuts(text: string) {
   const lines = text.split('\n');
   let fence = false;
   return lines.map((line, i) => {
-    if (/^\s*(• .*?: )?```/.test(line)) fence = !fence;
+    if (/^\s*(• .*?: )?```/.test(line)) {
+      fence = !fence;
+      if (!fence) return line; // the end of a code block is complete as it is
+    }
     const last = i === lines.length - 1;
     if (!last && !lines[i + 1].startsWith('• ')) return line;
     if (fence) { fence = false; return last ? line : `${line}\n\`\`\`\n`; }
@@ -52,6 +55,20 @@ export const mdHtml = (text: string) => DOMPurify.sanitize(marked.parse(closeCut
 export function Markdown({ text, className = '' }: { text?: string | null; className?: string }) {
   const html = useMemo(() => mdHtml(text ?? ''), [text]);
   return <div className={`md ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+/**
+ * Whether formatting would hide some of the text: HTML comments, link addresses, titles, extra table cells…
+ * Such text is shown as it was written where the reader decides what an agent gets.
+ */
+export function hidesText(text: string) {
+  const words = (t: string) => t.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const seen = new Map<string, number>();
+  const d = new DOMParser().parseFromString(mdHtml(text).replace(/<br\s*\/?>/gi, ' '), 'text/html');
+  for (const w of words(d.body.textContent ?? '')) seen.set(w, (seen.get(w) ?? 0) + 1);
+  // The number of a list item and the language of a code block aren't text.
+  const raw = text.replace(/^(\s*)\d{1,3}[.)](?=\s)/gm, '$1').replace(/^(\s*(?:```|~~~))[\w+#-]{1,15}[ \t]*$/gm, '$1');
+  return words(raw).some((w) => { const n = seen.get(w) ?? 0; seen.set(w, n - 1); return n < 1; });
 }
 
 /** Markdown as one plain line, for toasts and Windows notifications. */

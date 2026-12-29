@@ -22,6 +22,7 @@ Windows 10 or 11, 64-bit · [All versions](https://github.com/shipwithdhairya/ot
 - **Let it work around the clock.** It carries on while you're away, for as long as your PC is on.
 - **Keep going at a usage limit.** If you allow it, work moves to your next Claude or Codex account.
 - **Stay in charge.** Turn on review, and nothing is pushed until you have seen the changes and pressed Approve and Push.
+- **Decide on comments first.** New Jira and pull request comments wait for you. You choose which ones need work.
 - **Install skills more safely.** Skill Guard scans every skill before it is installed, without running it.
 - **Connect your tools.** Jira, Confluence, GitHub, Bitbucket, GitLab, and AWS, Google Cloud or Azure accounts.
 - **Change several repositories for one ticket,** each with its own pull request, never touching your own checkouts.

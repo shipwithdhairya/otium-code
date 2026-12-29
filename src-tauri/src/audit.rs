@@ -20,6 +20,8 @@ pub fn request(method: &str, seg: &[&str], body: &Value) {
         ("POST", ["tickets", _, issue, "approve"]) => add("You", "Approved changes for pushing", issue, ""),
         ("POST", ["tickets", _, issue, "feedback"]) => add("You", "Sent review comments to the agent", issue, ""),
         ("POST", ["jobs", id, act]) if ["approve", "cancel", "retry", "skip"].contains(act) => { let j = db::get("SELECT title FROM jobs WHERE id = ?1", &[id]).unwrap_or(Value::Null); add("You", &format!("Job: {act}"), &s(&j, "title"), "") }
+        ("POST", ["comments", "undo"]) => add("You", "Took back a decision on a comment", "", ""),
+        ("POST", ["comments", id, what]) => { let c = db::get("SELECT issue_key FROM inbox WHERE id = ?1", &[id]).unwrap_or(Value::Null); add("You", if *what == "work" { "Started work on a comment" } else { "Comment needs no action" }, &s(&c, "issue_key"), "") }
         ("POST", ["jobs", "manual"]) => add("You", "Added a ticket to the planner", &s(body, "issue_key"), ""),
         ("POST", ["atlassian", _, "jira", "issue", key, "comment"]) => add("You", "Commented in Jira", key, ""),
         ("POST" | "PUT" | "DELETE", [k, rest @ ..]) if rest.len() < 2 => if let Some((_, word, table)) = kinds.iter().find(|x| x.0 == *k) {

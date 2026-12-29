@@ -165,7 +165,7 @@ export default function Planner() {
               onDragEnd: () => { setDragId(null); setOverId(null); },
             }} />
           ))}
-          {!waiting.length && <div className="empty small" style={{ padding: 16 }}>Nothing queued. New Jira tickets, Jira comments, Confluence tasks and PR comments matched by your projects land here.</div>}
+          {!waiting.length && <div className="empty small" style={{ padding: 16 }}>Nothing queued. New Jira tickets and Confluence tasks land here, and comments once you choose Start Work on them.</div>}
           {waiting.length > 0 && !up.filtered.length && <NoMatches clear={up.clear} />}
           <Pager page={up.page} size={up.size} total={up.filtered.length} shown={up.rows.length} setPage={up.setPage} />
         </div>

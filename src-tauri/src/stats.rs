@@ -56,6 +56,7 @@ pub fn summary(since: i64) -> Value {
     let item = |j: &Value, why: &str, kind: &str| json!({ "kind": kind, "job_id": j["id"], "pipeline_id": j["pipeline_id"], "issue_key": j["issue_key"], "title": j["title"], "thread_id": j["thread_id"], "why": why });
     for j in db::all("SELECT * FROM jobs WHERE status = 'review' ORDER BY created_at", &[]) { needs.push(item(&j, "Changes to review", "review")); }
     for j in db::all("SELECT * FROM jobs WHERE status = 'pending_approval' ORDER BY created_at", &[]) { needs.push(item(&j, "Waiting for your approval to start", "planner")); }
+    needs.extend(crate::inbox::needs());
     // The latest job of a ticket failed.
     for j in db::all("SELECT * FROM jobs a WHERE status = 'failed' AND finished_at > ?1 AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.pipeline_id = a.pipeline_id AND b.issue_key = a.issue_key AND b.created_at > a.created_at) ORDER BY finished_at DESC", &[&(now() - 7 * DAY)]) {
         needs.push(item(&j, &format!("Failed: {}", clip(&plain(&s(&j, "error")), 160)), "failed"));

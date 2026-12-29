@@ -22,6 +22,7 @@ const PrLink = ({ p }: { p: Pr }) => (p.pr_url ? <a href={p.pr_url} target="_bla
 function NeedButton({ n }: { n: Need }) {
   if (n.kind === 'review') return <button className="btn sm primary" onClick={() => navigate('review', reviewPath(n.pipeline_id, n.issue_key))}>Review</button>;
   if (n.kind === 'planner') return <button className="btn sm primary" onClick={() => act(() => post(`/jobs/${n.job_id}/approve`))}>Approve</button>;
+  if (n.kind === 'comments') return <button className="btn sm primary" onClick={() => navigate('comments')}>Decide</button>;
   if (n.kind === 'pr' && n.url) return <a className="btn sm" href={n.url} target="_blank" rel="noreferrer" data-external>Open PR</a>;
   return n.thread_id ? <button className="btn sm" onClick={() => navigate('chat', n.thread_id!)}>Open Thread</button> : <button className="btn sm" onClick={() => navigate('planner')}>Open Planner</button>;
 }
@@ -74,7 +75,7 @@ export default function Results() {
   const [at, setAt] = useState<string | null>(null);
   const r = useApi<Data>(`/results/${days}`, ['jobs', 'prs']);
   const since = useMemo(() => Date.now() - 86400000, []);
-  const all = useApi<{ needs: Need[] }>(`/summary/${since}`, ['jobs', 'prs']).data?.needs ?? [];
+  const all = useApi<{ needs: Need[] }>(`/summary/${since}`, ['jobs', 'prs', 'comments']).data?.needs ?? [];
   const needs = useMemo(() => { const m = new Map<string, Need[]>(); for (const n of all) m.set(id(n), [...(m.get(id(n)) ?? []), n]); return m; }, [all]);
   // What needs you is shown even when the ticket's jobs were cleared from the history.
   const tickets = useMemo(() => {

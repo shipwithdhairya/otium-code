@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS review_comments (
   id TEXT PRIMARY KEY, work_key TEXT NOT NULL, repo_id TEXT NOT NULL, path TEXT, side TEXT, line INTEGER, code TEXT,
   body TEXT NOT NULL, author TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS review_comments_work ON review_comments(work_key);
+CREATE TABLE IF NOT EXISTS inbox (
+  id TEXT PRIMARY KEY, pipeline_id TEXT NOT NULL, issue_key TEXT NOT NULL, kind TEXT NOT NULL, repo_id TEXT, title TEXT, url TEXT, priority TEXT,
+  payload TEXT NOT NULL, comment TEXT NOT NULL, code TEXT, state TEXT NOT NULL, job_id TEXT, created_at INTEGER NOT NULL, decided_at INTEGER);
+CREATE INDEX IF NOT EXISTS inbox_state ON inbox(state, pipeline_id, issue_key);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS evidence (id INTEGER PRIMARY KEY AUTOINCREMENT, work_key TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS evidence_work ON evidence(work_key);

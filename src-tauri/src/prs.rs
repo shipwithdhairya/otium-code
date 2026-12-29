@@ -7,7 +7,7 @@ use crate::util::*;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
-fn key(work_key: &str, repo_id: &str) -> String { format!("{work_key}|{repo_id}") }
+pub fn key(work_key: &str, repo_id: &str) -> String { format!("{work_key}|{repo_id}") }
 fn ext_key(repo_id: &str, pr: &str) -> String { format!("ext:{repo_id}:{pr}") }
 
 /// Why PRs couldn't be read on the last check (e.g. a repo has no git account), shown on the page.
@@ -37,7 +37,9 @@ fn upsert(k: &str, meta: &Value, comments: Option<&[Value]>, label: &str) {
     if !first && !fresh.is_empty() {
         let n = fresh.len();
         let who: Vec<String> = { let mut v: Vec<String> = fresh.iter().map(|c| s(c, "author")).collect(); v.dedup(); v };
-        bus::emit(json!({ "type": "notify", "page": "prs", "title": format!("{} new comment{} on {label}", n, if n == 1 { "" } else { "s" }),
+        // A ticket's own comments wait on the Comments page for a decision, when its project watches them.
+        let page = if m("origin").as_deref() == Some("agentdeck") && m("pipeline_id").and_then(|p| crate::pipelines::get(&p)).is_some_and(|p| b(&p, "watch_pr_comments")) { "comments" } else { "prs" };
+        bus::emit(json!({ "type": "notify", "page": page, "title": format!("{} new comment{} on {label}", n, if n == 1 { "" } else { "s" }),
             "text": format!("{}: {}", who.join(", "), clip(&s(fresh[fresh.len() - 1], "body"), 160)) }));
     }
     bus::invalidate("prs");

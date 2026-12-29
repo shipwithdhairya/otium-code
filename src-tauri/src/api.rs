@@ -154,6 +154,10 @@ async fn answer(method: &str, sg: &[&str], body: &Value, atl: impl Fn(&str) -> R
         ("POST", ["prs", "comments"]) => crate::prs::comments(&s(body, "key")).await?,
         ("POST", ["prs", "read"]) => { crate::prs::mark_read(os(body, "key")); ok() }
         ("POST", ["prs", "refresh"]) => { crate::poller::refresh_prs().await; ok() }
+        ("GET", ["comments"]) => crate::inbox::list(),
+        ("GET", ["comments", "count"]) => json!({ "count": crate::inbox::count() }),
+        ("POST", ["comments", "undo"]) => crate::inbox::undo()?,
+        ("POST", ["comments", id, what]) => { crate::inbox::decide(id, what)?; ok() }
         ("POST", ["jobs", "history"]) => planner::history(body),
         ("POST", ["jobs", "history", "clear"]) => json!({ "removed": planner::clear_history(body) }),
         ("DELETE", ["logs"]) => { bus::clear_logs(); ok() }

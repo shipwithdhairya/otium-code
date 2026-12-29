@@ -56,7 +56,9 @@ pub fn update(id: &str, p: &Value) -> R<Value> {
 pub fn delete(id: &str) {
     db::run("DELETE FROM pipelines WHERE id = ?1", &[&id]);
     db::run("DELETE FROM graph_layout WHERE node_id = ?1", &[&id]);
+    db::run("DELETE FROM inbox WHERE pipeline_id = ?1", &[&id]);
     bus::invalidate("graph");
+    bus::invalidate("comments");
 }
 
 pub fn graph() -> Value {

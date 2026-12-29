@@ -1281,3 +1281,70 @@ async fn e2e_sleep() {
         assert_eq!((s(&j, "status"), s(&j, "error")), ("done".into(), "Nothing new to merge".into()), "nothing to merge isn't a failure");
     }
 }
+
+/// Comments wait for a decision; one review becomes one job; a decision can be taken back until the work starts.
+#[tokio::test]
+#[ignore]
+async fn e2e_comments_wait() {
+    use crate::inbox;
+    let dir = init();
+    let (_, _, repo) = hooked_repo(&dir, "cw", "exit 0");
+    std::fs::write(dir.join("out.jsonl"), concat!(r#"{"type":"system","subtype":"init","session_id":"s1","model":"fake"}"#, "\n", r#"{"type":"result","subtype":"success","session_id":"s1","result":"Did it.\n\nPending decision: none","is_error":false}"#, "\n")).unwrap();
+    std::fs::write(dir.join("claude.cmd"), "@echo off\r\nmore > \"%~dp0asked.txt\"\r\ntype \"%~dp0out.jsonl\"\r\n").unwrap();
+    db::set_setting("claude_path", &dir.join("claude.cmd").to_string_lossy());
+    db::run("INSERT INTO ai_accounts(id, provider, label, home_dir, auth_mode, created_at) VALUES('ai_fake','claude','Fake',?1,'login',1)", &[&dir.join("fakehome").to_string_lossy().to_string()]);
+    let p = pipelines::create(&json!({ "label": "cw", "repo_id": repo["id"], "ai_chain": ["ai_fake"], "auto_start": true }));
+    let (pid, rid) = (s(&p, "id"), s(&repo, "id"));
+    // A checkout with the commented file, and one outside it that a path must not reach.
+    let wt = dir.join("cw-tree");
+    std::fs::create_dir_all(wt.join("src")).unwrap();
+    std::fs::write(wt.join("src/a.ts"), "one\ntwo\nthree\nfour\n").unwrap();
+    std::fs::write(dir.join("private.txt"), "private\n").unwrap();
+    planner::upsert_work_item(&pid, "C-1", json!({ "worktree": wt.to_string_lossy() }));
+    let add = |issue: &str, n: u32, path: &str, line: i64| inbox::add(&inbox::New { pipeline_id: &pid, issue_key: issue, kind: "pr_comment", repo_id: Some(&rid), title: Some("A ticket".into()), url: None, priority: None,
+        payload: json!({ "pr_id": "7", "repo": "cw", "pr_url": "https://bitbucket.org/x/y/pull-requests/7" }) }, &json!({ "id": n, "author": "r", "body": format!("comment {n}"), "path": path, "line": line }));
+    add("C-1", 1, "src/a.ts", 3); add("C-2", 2, "", 0); add("C-1", 3, "../private.txt", 1);
+    add("C-1", 4, "src/a.ts", 99);
+    let items = || inbox::list()["items"].as_array().cloned().unwrap();
+    let texts = || items().iter().map(|x| s(x, "text")).collect::<Vec<_>>().join(", ");
+    assert_eq!(texts(), "comment 1, comment 3, comment 4, comment 2", "a ticket's comments come together");
+    assert_eq!(items()[0]["code"], json!([{ "n": 1, "t": "one", "on": false }, { "n": 2, "t": "two", "on": false }, { "n": 3, "t": "three", "on": true }]));
+    assert!(items()[1]["code"].is_null() && items()[2]["code"].is_null(), "nothing outside the checkout or past the end is read");
+    // The planner makes the real checkout itself.
+    db::run("DELETE FROM work_items WHERE pipeline_id = ?1", &[&pid]);
+    let jobs = || db::all("SELECT * FROM jobs ORDER BY created_at", &[]);
+    assert!(jobs().is_empty(), "nothing is queued before a decision");
+    tokio::spawn(planner::worker());
+    secs(2).await;
+    assert!(jobs().is_empty());
+
+    let id = |n: usize| s(&items()[n], "id");
+    inbox::decide(&id(0), "work").unwrap(); // 1
+    inbox::decide(&id(0), "none").unwrap(); // 3
+    assert_eq!(texts(), "comment 4, comment 2");
+    let first = jobs()[0].clone();
+    assert_eq!(s(&first, "status"), "queued");
+    // Taken back in order: first 3, then 1 with its job.
+    inbox::undo().unwrap(); inbox::undo().unwrap();
+    assert!(jobs().is_empty() && items().len() == 4 && inbox::undo().is_err());
+    // Two for work and one not: one job with both. Pressing twice changes nothing.
+    let ids: Vec<String> = items().iter().map(|x| s(x, "id")).collect();
+    inbox::decide(&ids[0], "work").unwrap(); inbox::decide(&ids[0], "work").unwrap(); inbox::decide(&ids[1], "none").unwrap();
+    secs(10).await; planner::kick(); secs(2).await;
+    assert_eq!(s(&jobs()[0], "status"), "queued", "waits for the ticket's last comment");
+    assert!(s(&jobs()[0], "error").contains("other comments"));
+    inbox::decide(&ids[2], "work").unwrap();
+    assert_eq!(jobs().len(), 1);
+    assert_eq!(s(&jobs()[0], "title"), "C-1: 2 new comments");
+    for _ in 0..120 { if s(&jobs()[0], "status") != "queued" { break; } secs(1).await; planner::kick(); }
+    assert_ne!(s(&jobs()[0], "status"), "queued");
+    assert!(inbox::undo().map(|r| s(&r, "id")) .unwrap() == ids[1], "work that started stays; the No Action before it can still be taken back");
+    for _ in 0..60 { if s(&jobs()[0], "status") != "running" { break; } secs(1).await; }
+    let asked = std::fs::read_to_string(dir.join("asked.txt")).unwrap_or_default();
+    assert!(asked.contains("comment 1") && asked.contains("comment 4") && !asked.contains("comment 3"), "the agent gets what was approved: {asked}");
+    // A closed pull request needs no decisions; a deleted project takes its comments along.
+    inbox::close(&pid, "C-1", &rid);
+    assert_eq!((texts(), inbox::count(), inbox::needs().len()), ("comment 2".into(), 1, 1));
+    pipelines::delete(&pid);
+    assert_eq!(inbox::count(), 0);
+}

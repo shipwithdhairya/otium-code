@@ -14,6 +14,7 @@ import Audit from './pages/Audit';
 import Skills from './pages/Skills';
 import Setup from './pages/Setup';
 import Settings from './pages/Settings';
+import Comments from './pages/Comments';
 import PullRequests from './pages/PullRequests';
 import Review from './pages/Review';
 
@@ -27,6 +28,7 @@ export const navigate = (page: string, arg?: string) => { location.hash = `/${pa
 const NAV = [
   { id: 'chat', icon: 'chat', label: 'Threads' },
   { id: 'planner', icon: 'planner', label: 'Planner' },
+  { id: 'comments', icon: 'comment', label: 'Comments' },
   { id: 'prs', icon: 'pr', label: 'Pull Requests' },
   { id: 'atlassian', icon: 'jira', label: 'Jira & Confluence' },
   { id: 'graph', icon: 'graph', label: 'Projects' },
@@ -35,7 +37,7 @@ const NAV = [
   { id: 'skills', icon: 'shield', label: 'Skills' },
 ];
 
-const KEYS: [string, string][] = [['Ctrl K', 'Search threads and tickets, or run a command'], ['Ctrl N', 'New thread'], ['Ctrl 1 to 8', 'Switch page, in the order of the icons on the left'], ['Tab / Shift Tab', 'Next or previous control'], ['Enter or Space', 'Open the selected row or press the button'],
+const KEYS: [string, string][] = [['Ctrl K', 'Search threads and tickets, or run a command'], ['Ctrl N', 'New thread'], ['Ctrl 1 to 9', 'Switch page, in the order of the icons on the left'], ['Tab / Shift Tab', 'Next or previous control'], ['Enter or Space', 'Open the selected row or press the button'],
   ['Alt ↑ / Alt ↓', 'Planner: move the selected waiting job'], ['Delete', 'Projects: remove the selected link'], ['Ctrl Enter', 'Review: add the comment'], ['Esc', 'Close a window or menu'], ['?', 'This list']];
 function Shortcuts() {
   const [open, setOpen] = useState(false);
@@ -78,6 +80,7 @@ export default function App() {
   const activeCount = jobs.data?.active.length ?? 0;
   const accounts = useApi<AiAccount[]>('/ai-accounts', ['accounts']);
   const prUnread = useApi<{ unread: number }>('/prs/unread', ['prs']).data?.unread ?? 0;
+  const toDecide = useApi<{ count: number }>('/comments/count', ['comments']).data?.count ?? 0;
   // Ctrl N: new thread · Ctrl 1–7: switch page, one per icon (Ctrl K is handled by the command menu).
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -117,6 +120,7 @@ export default function App() {
           <button key={n.id} title={`${n.label}  (Ctrl ${i + 1})`} aria-label={n.label} className={route.page === n.id || (n.id === 'planner' && route.page === 'review') ? 'active' : ''} onClick={() => navigate(n.id)}>
             <Icon name={n.icon} size={18} /><span className="name">{n.label}</span>
             {n.id === 'planner' && activeCount > 0 && <span className="badge">{activeCount}</span>}
+            {n.id === 'comments' && toDecide > 0 && <span className="badge alert" title={`${toDecide} waiting for your decision`}>{toDecide}</span>}
             {n.id === 'prs' && prUnread > 0 && <span className="badge alert" title={`${prUnread} new PR comments`}>{prUnread}</span>}
           </button>
         ))}
@@ -128,6 +132,7 @@ export default function App() {
       <main style={{ minWidth: 0, minHeight: 0 }}>
         {route.page === 'chat' && <Chat threadId={route.arg} />}
         {route.page === 'planner' && <Planner />}
+        {route.page === 'comments' && <Comments />}
         {route.page === 'prs' && <PullRequests />}
         {route.page === 'review' && <Review key={route.arg} arg={route.arg} />}
         {route.page === 'atlassian' && <Atlassian arg={route.arg} />}
