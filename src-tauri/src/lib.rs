@@ -30,6 +30,7 @@ mod usage;
 mod prs;
 mod review;
 mod util;
+mod waits;
 #[cfg(test)]
 mod e2e_tests;
 
@@ -82,6 +83,7 @@ pub fn run() {
             awake::watch();
             tauri::async_runtime::spawn(planner::worker());
             tauri::async_runtime::spawn(poller::worker());
+            tauri::async_runtime::spawn(waits::worker());
             tauri::async_runtime::spawn(threads::resume_worker());
             tauri::async_runtime::spawn(usage::worker());
             tauri::async_runtime::spawn(stats::morning_worker());

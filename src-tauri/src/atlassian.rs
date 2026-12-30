@@ -207,6 +207,15 @@ pub async fn get_issue(a: &Value, key: &str) -> R<Value> {
     }))
 }
 
+/// The tickets this one is linked to, and whether they are done: [{relation, key, summary, done}].
+pub async fn links(a: &Value, key: &str) -> R<Vec<Value>> {
+    let r = req(a, "GET", &format!("/rest/api/3/issue/{}?fields=issuelinks", urlencoding::encode(key)), None).await?;
+    Ok(r["fields"]["issuelinks"].as_array().cloned().unwrap_or_default().iter().map(|l| {
+        let (dir, other) = if l["outwardIssue"].is_object() { (&l["type"]["outward"], &l["outwardIssue"]) } else { (&l["type"]["inward"], &l["inwardIssue"]) };
+        json!({ "relation": dir, "key": other["key"], "summary": other["fields"]["summary"], "done": other["fields"]["status"]["statusCategory"]["key"] == "done" })
+    }).collect())
+}
+
 pub async fn list_issue_comments(a: &Value, key: &str) -> R<Vec<Value>> {
     let r = req(a, "GET", &format!("/rest/api/3/issue/{}/comment?orderBy=created&maxResults=100&expand=renderedBody", urlencoding::encode(key)), None).await?;
     Ok(r["comments"].as_array().cloned().unwrap_or_default().into_iter().map(|c| json!({

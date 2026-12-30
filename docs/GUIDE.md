@@ -147,9 +147,13 @@ HTTP server or open port, so a web browser can't reach it.
 - **Threads side by side.** Drag a thread from the list to the right (or Ctrl+click it) to open it beside the others, up to
   four. A click in the list opens a thread in the pane you are using; *Show Only This* goes back to one.
 - **Planner.** New work is placed by its Jira priority (Highest first; comments and PR reviews inherit their ticket's
-  priority), and moves when the priority changes in Jira. *At Once* on the Planner says how many tickets are worked on
-  at the same time (1 to 5), also within one project; each has its own folders, branch and thread, and one ticket never
-  has two agents. More at once needs more memory and reaches the usage limit sooner. Drag to reorder, or use
+  priority), and moves when the priority changes in Jira. *At Once* on the Planner says how many tickets start by
+  themselves at the same time (1 to 5; one until you change it), also within one project; each has its own folders, branch
+  and thread, and one ticket never has two agents. To work on one more right now, drag it from *Up Next* onto *Now Running*
+  or press *Start Now*, up to five in all, even while the Planner is paused. More at once needs more memory and reaches the
+  usage limit sooner. A ticket that Jira says *is blocked by* another waits until that one is finished: its pull requests
+  are merged or, if it has none, it is done in Jira. The row says which ticket it waits for; *Start Anyway* doesn't wait,
+  and neither does a ticket whose *From* branch is the other ticket's. Drag to reorder, or use
   *Sort by Jira Priority* to undo manual moves. A job that can't start because every AI account of its project is at
   its usage limit says so on its row, with the account, its usage and when it resets.
   Pollers fill it with new Jira tickets and Confluence tasks assigned to you, and with the comments you choose to

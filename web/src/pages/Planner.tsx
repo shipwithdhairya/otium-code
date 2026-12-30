@@ -36,6 +36,7 @@ function Tile({ job, step }: { job: Job; step?: Job['step'] }) {
 function JobRow({ job, idx, rules, drag, waitsFor, approved }: { job: Job; idx?: number; rules: Map<string, Pipeline>; drag?: any; waitsFor?: string; approved?: Set<string> }) {
   const rule = job.pipeline_id ? rules.get(job.pipeline_id) : undefined;
   const a = (action: string) => act(() => post(`/jobs/${job.id}/${action}`));
+  const blocked = !!job.blocked_by?.length;
   return (
     <div className={`job ${drag?.className ?? ''}`} draggable={!!drag} onDragStart={drag?.onDragStart} onDragOver={drag?.onDragOver} onDrop={drag?.onDrop} onDragEnd={drag?.onDragEnd} tabIndex={drag ? 0 : undefined} aria-label={drag ? `${job.title}, number ${(idx ?? 0) + 1}. Alt Up or Alt Down moves it.` : undefined}
       onKeyDown={drag && ((e) => { if (e.altKey && e.target === e.currentTarget && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); drag.onMove(e.key === 'ArrowUp' ? -1 : 1); } })}>
@@ -56,7 +57,8 @@ function JobRow({ job, idx, rules, drag, waitsFor, approved }: { job: Job; idx?:
           {job.branch && job.base_branch && <span className="muted">from <span className="mono">{job.base_branch}</span></span>}
           <span>{timeAgo(job.finished_at ?? job.started_at ?? job.created_at)}</span>
         </div>
-        {waitsFor && <div className="small muted">Starts when the running work on {waitsFor} is done</div>}
+        {waitsFor ? <div className="small muted">Starts when the running work on {waitsFor} is done</div>
+          : blocked && <div className="small" style={{ color: 'var(--warn)' }} title={job.blocked_by!.map((t) => `${t.key}: ${t.summary}`).join('\n')}>Waiting for {job.blocked_by!.map((t) => t.key).join(', ')} to finish</div>}
         {job.status === 'running' && job.note && <div className="small muted">{job.note}</div>}
         {job.error && <div className="small" style={{ color: job.status === 'failed' ? 'var(--err)' : 'var(--warn)' }}>{job.error}</div>}
       </div>
@@ -67,6 +69,7 @@ function JobRow({ job, idx, rules, drag, waitsFor, approved }: { job: Job; idx?:
       {job.thread_id && <button className="btn sm ghost" onClick={() => navigate('chat', job.thread_id!)}><Icon name="chat" size={13} />Thread</button>}
       {job.pr_url && job.pipeline_id && job.issue_key && !['running', 'review'].includes(job.status) && <ResolveConflicts pipelineId={job.pipeline_id} issueKey={job.issue_key} approved={!!approved?.has(`${job.pipeline_id}:${job.issue_key}`)} />}
       {job.status === 'pending_approval' && <button className="btn sm primary" onClick={() => a('approve')}><Icon name="check" size={13} />Approve</button>}
+      {['queued', 'pending_approval'].includes(job.status) && !waitsFor && !job.start_now && <button className="btn sm ghost" title="Start it now, beside what is running" onClick={() => a('start')}><Icon name="play" size={12} />{blocked ? 'Start Anyway' : 'Start Now'}</button>}
       {['queued', 'pending_approval'].includes(job.status) && <button className="btn sm ghost" title="Run next" onClick={() => a('top')}><Icon name="up" size={13} /></button>}
       {['queued', 'pending_approval'].includes(job.status) && <button className="btn sm ghost" onClick={() => a('skip')}>Skip</button>}
       {job.status === 'review' && <button className="btn sm ghost" title="Close this without pushing. The work stays on its branch." onClick={() => a('skip')}>Don't Push</button>}
@@ -77,7 +80,7 @@ function JobRow({ job, idx, rules, drag, waitsFor, approved }: { job: Job; idx?:
 }
 
 export default function Planner() {
-  const jobs = useApi<{ active: Job[]; recent: Job[]; paused: boolean; at_once: number }>('/jobs', ['jobs']);
+  const jobs = useApi<{ active: Job[]; recent: Job[]; paused: boolean; at_once: number; most: number }>('/jobs', ['jobs']);
   const rules = useApi<Pipeline[]>('/pipelines', ['graph']);
   const ruleMap = useMemo(() => new Map((rules.data ?? []).map((r) => [r.id, r])), [rules.data]);
   const prs = useApi<PullRequest[]>('/prs', ['prs']);
@@ -96,6 +99,14 @@ export default function Planner() {
   // The agents' latest steps, as they happen.
   const [steps, setSteps] = useState<Record<string, Job['step']>>({});
   useEvents((e) => { if (e.type === 'message' && e.message?.kind === 'tool_use') setSteps((x) => ({ ...x, [e.threadId]: e.message.content })); });
+
+  // Dropping a waiting job on Now Running starts it beside the others.
+  const full = running.length >= (jobs.data?.most ?? 5);
+  const startNow = !dragId ? {} : {
+    onDragOver: (e: React.DragEvent) => { if (!full) { e.preventDefault(); setOverId('running'); } },
+    onDragLeave: (e: React.DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverId(null); },
+    onDrop: (e: React.DragEvent) => { e.preventDefault(); const id = dragId; setDragId(null); setOverId(null); void act(() => post(`/jobs/${id}/start`)); },
+  };
 
   // Filters shared by Up Next (local) and History (server).
   const ruleOpts = (rules.data ?? []).map((r) => ({ value: r.id, label: r.label }));
@@ -162,11 +173,12 @@ export default function Planner() {
         </button>
       </div>
       <div className="page-body col" style={{ gap: 18 }}>
-        {jobs.data?.paused && <div className="warn-box">The planner is paused. New work is still collected, but nothing runs until you resume.</div>}
-        <div className="card">
+        {jobs.data?.paused && <div className="warn-box">The planner is paused. New work is still collected, but nothing starts by itself until you resume.</div>}
+        <div className="card start-here" {...startNow}>
+          {dragId && <div className={`start-drop${overId === 'running' ? ' over' : ''}`}>{full ? `${running.length} Tickets Are Running Already` : 'Drop to Start Now'}</div>}
           <div className="card-head"><h2>Now Running</h2>{running.length > 0 && <span className="muted small">{running.length} Ticket{running.length === 1 ? '' : 's'}</span>}
             <span className="grow" />
-            <span title="How many tickets are worked on at the same time. More needs more memory and reaches your usage limit sooner.">At Once</span>
+            <span title="How many tickets start by themselves at the same time. You can drag more up from Up Next. More needs more memory and reaches your usage limit sooner.">At Once</span>
             <span className="stepper">
               <button className="btn ghost icon" aria-label="One Less at Once" title="One Less" disabled={atOnce <= 1} onClick={() => setAtOnce(atOnce - 1)}><Icon name="down" size={14} /></button>
               <b aria-live="polite">{atOnce}</b>

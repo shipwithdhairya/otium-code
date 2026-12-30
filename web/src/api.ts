@@ -99,6 +99,10 @@ export interface Job {
   note?: string | null;
   /** The tool a running job's agent used last. */
   step?: { name: string; input: any } | null;
+  /** Unfinished tickets that Jira says block this one. */
+  blocked_by?: { key: string; summary: string }[];
+  /** You started it yourself, beside what was running. */
+  start_now?: number;
 }
 export interface PullRequest {
   key: string; pipeline_id: string | null; project: string | null; issue_key: string; title: string; repo_id: string; repo: string | null; base: string | null; branch: string | null;

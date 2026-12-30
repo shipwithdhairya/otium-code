@@ -534,7 +534,7 @@ async fn e2e_at_once() {
     db::run("INSERT INTO ai_accounts(id, provider, label, home_dir, auth_mode, created_at) VALUES('ai_fake','claude','Fake',?1,'login',1)", &[&dir.join("fakehome").to_string_lossy().to_string()]);
     let p = pipelines::create(&json!({ "label": "ao", "repo_id": repo["id"], "ai_chain": ["ai_fake"] }));
     pipelines::update(&s(&p, "id"), &json!({ "review_first": true })).unwrap();
-    assert_eq!(planner::at_once(), 1, "one project: one ticket at a time, as before");
+    assert_eq!(planner::at_once(), 1, "one ticket at a time until you choose more");
     db::set_setting("planner_paused", "1");
     let add = |issue: &str, kind: &str| s(&planner::enqueue(planner::NewJob { pipeline_id: s(&p, "id"), kind: kind.into(), source_key: format!("{issue}#{kind}"), issue_key: issue.into(), title: format!("{issue}: do it"),
         url: None, manual: true, priority: None, payload: json!({ "comments": [{ "author": "r", "body": "do it" }], "builds": [] }) }).unwrap(), "id");
@@ -558,6 +558,92 @@ async fn e2e_at_once() {
     assert_eq!(trees.len(), 4, "each ticket has its own checkout");
     planner::set_at_once(99); assert_eq!(planner::at_once(), 5);
     planner::set_at_once(0); assert_eq!(planner::at_once(), 1);
+}
+
+/// A ticket that Jira says is blocked by another waits for it, others go first; and one you start yourself runs beside
+/// the others, whatever At Once says, whether it is blocked and even while the Planner is paused.
+#[tokio::test]
+#[ignore]
+async fn e2e_waits_and_starts() {
+    use std::io::{Read, Write};
+    let dir = init();
+    let (_, _, repo) = hooked_repo(&dir, "wt", "exit 0");
+    // Jira: W-2 and W-5 are blocked by W-1; W-3 blocks W-1 and is related to it, which holds nothing up.
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (srv, is_done) = (std::net::TcpListener::bind("127.0.0.1:0").unwrap(), done.clone());
+    let port = srv.local_addr().unwrap().port();
+    std::thread::spawn(move || for c in srv.incoming() {
+        let mut c = c.unwrap();
+        let (mut buf, mut b) = (String::new(), [0u8; 4096]);
+        while !buf.contains("\r\n\r\n") { let n = c.read(&mut b).unwrap(); if n == 0 { break; } buf += &String::from_utf8_lossy(&b[..n]); }
+        let key = buf.split("/issue/").nth(1).unwrap_or("").split(['?', '/', ' ']).next().unwrap_or("").to_string();
+        let one = json!({ "key": "W-1", "fields": { "summary": "First", "status": { "name": "x", "statusCategory": { "key": if is_done.load(std::sync::atomic::Ordering::Relaxed) { "done" } else { "new" } } } } });
+        let kind = json!({ "inward": "is blocked by", "outward": "blocks" });
+        let links = match key.as_str() { "W-2" | "W-5" => json!([{ "type": kind, "inwardIssue": one }]), "W-3" => json!([{ "type": kind, "outwardIssue": one }, { "type": { "inward": "relates to", "outward": "relates to" }, "inwardIssue": one }]), _ => json!([]) };
+        let body = json!({ "key": key, "fields": { "summary": "Do it", "status": { "name": "To Do", "statusCategory": { "key": "new" } }, "issuelinks": links } }).to_string();
+        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    });
+    db::run("INSERT INTO atlassian_accounts(id, label, site_url, email, secret, created_at) VALUES('at_t','t',?1,'t@t',?2,1)", &[&format!("http://127.0.0.1:{port}"), &crate::secrets::encrypt("x")]);
+    std::fs::write(dir.join("out.jsonl"), concat!(r#"{"type":"system","subtype":"init","session_id":"s1","model":"fake"}"#, "\n", r#"{"type":"result","subtype":"success","session_id":"s1","result":"Did it.\n\nPending decision: none","is_error":false}"#, "\n")).unwrap();
+    std::fs::write(dir.join("claude.cmd"), "@echo off\r\nping -n 7 127.0.0.1 >nul\r\necho %RANDOM%> work.txt\r\ntype \"%~dp0out.jsonl\"\r\n").unwrap();
+    db::set_setting("claude_path", &dir.join("claude.cmd").to_string_lossy());
+    db::run("INSERT INTO ai_accounts(id, provider, label, home_dir, auth_mode, created_at) VALUES('ai_fake','claude','Fake',?1,'login',1)", &[&dir.join("fakehome").to_string_lossy().to_string()]);
+    let p = pipelines::create(&json!({ "label": "wt", "repo_id": repo["id"], "ai_chain": ["ai_fake"], "atlassian_account_id": "at_t" }));
+    let pid = s(&p, "id");
+    pipelines::update(&pid, &json!({ "review_first": true })).unwrap();
+    db::set_setting("planner_paused", "1");
+    let add = |issue: &str| s(&planner::enqueue(planner::NewJob { pipeline_id: pid.clone(), kind: "jira_issue".into(), source_key: issue.into(), issue_key: issue.into(), title: format!("{issue}: do it"), url: None, manual: true, priority: None, payload: json!({}) }).unwrap(), "id");
+    let is = |id: &str| s(&planner::get(id).unwrap(), "status");
+    let waits_for = |id: &str| planner::list()["active"].as_array().unwrap().iter().find(|j| s(j, "id") == id).map(|j| j["blocked_by"].as_array().cloned().unwrap_or_default().iter().map(|t| s(t, "key")).collect::<Vec<_>>());
+    let until = |id: String, want: &'static str| async move {
+        for _ in 0..300 { if s(&planner::get(&id).unwrap(), "status") == want { return; } tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
+        panic!("{id} never became {want}: {}", planner::get(&id).unwrap());
+    };
+    let (two, three) = (add("W-2"), add("W-3"));
+    tokio::spawn(planner::worker());
+    db::set_setting("planner_paused", "0");
+    planner::kick();
+    // W-2 is first in line, but waits; W-3 goes.
+    until(three.clone(), "running").await;
+    assert_eq!((is(&two).as_str(), waits_for(&two)), ("queued", Some(vec!["W-1".to_string()])));
+    assert_eq!(waits_for(&three), Some(vec![]));
+    // Beside W-3, although one at a time is set: only the one you start, not the next in line.
+    let (four, five, six) = (add("W-4"), add("W-5"), add("W-6"));
+    planner::set_paused(true);
+    planner::action(&five, "start").unwrap();
+    until(five.clone(), "running").await;
+    assert_eq!((is(&three).as_str(), is(&four).as_str(), is(&six).as_str()), ("running", "queued", "queued"));
+    until(three.clone(), "review").await; until(five.clone(), "review").await;
+    assert_eq!(is(&four), "queued", "the Planner is paused");
+    planner::set_paused(false);
+    until(six.clone(), "review").await;
+    assert_eq!((is(&two).as_str(), is(&four).as_str()), ("queued", "review"));
+    // An open pull request of W-1 isn't enough, even when Jira says done; merged is.
+    let pr = |state: &str| db::run("INSERT INTO ticket_prs(repo_id, pr_id, pipeline_id, issue_key, state) VALUES('r','1',?1,'W-1',?2) ON CONFLICT(repo_id, pr_id) DO UPDATE SET state = excluded.state", &[&pid, &state]);
+    pr("open");
+    assert_eq!(waits_for(&two), Some(vec!["W-1".to_string()]));
+    pr("merged");
+    assert_eq!(waits_for(&two), Some(vec![]));
+    pr("declined");
+    assert_eq!(waits_for(&two), Some(vec!["W-1".to_string()]));
+    // Starting from W-1's own branch needs no waiting either.
+    db::run("INSERT INTO work_items(key, pipeline_id, issue_key, branch, repos, updated_at) VALUES(?1,?2,'W-1','feature/W-1','[]',1)", &[&format!("{pid}:W-1"), &pid]);
+    db::run("UPDATE jobs SET base_branch = 'feature/W-1' WHERE id = ?1", &[&two]);
+    assert_eq!(waits_for(&two), Some(vec![]));
+    db::run("UPDATE jobs SET base_branch = NULL WHERE id = ?1", &[&two]);
+    pr("merged");
+    planner::kick();
+    until(two.clone(), "review").await;
+    // Starting one that needed your approval approves it.
+    let seven = s(&planner::enqueue(planner::NewJob { pipeline_id: pid.clone(), kind: "jira_issue".into(), source_key: "W-7".into(), issue_key: "W-7".into(), title: "W-7: do it".into(), url: None, manual: false, priority: None, payload: json!({ "needs_approval": true }) }).unwrap(), "id");
+    assert_eq!(is(&seven), "pending_approval");
+    planner::action(&seven, "start").unwrap();
+    until(seven.clone(), "running").await;
+    // Without a pull request, Jira decides.
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    db::run("DELETE FROM ticket_prs", &[]);
+    let a = crate::atlassian::get("at_t").unwrap();
+    assert_eq!(crate::atlassian::links(&a, "W-2").await.unwrap()[0]["done"], true);
 }
 
 /// A repo's own checks run without the git account in their environment, see what a push would tell them, and the push

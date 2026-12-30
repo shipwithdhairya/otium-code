@@ -18,7 +18,7 @@ Windows 10 or 11, 64-bit · [All versions](https://github.com/shipwithdhairya/ot
 
 ## What you can do with it
 
-- **Hand over your Jira tickets.** The Planner picks them up by priority and works on several tickets at the same time, as many as you choose.
+- **Hand over your Jira tickets.** The Planner picks them up by priority and works on one at a time, or on several when you choose. A ticket that is blocked by another in Jira waits for it.
 - **Let it work around the clock.** It carries on while you're away, for as long as your PC is on.
 - **Keep going at a usage limit.** If you allow it, work moves to your next Claude or Codex account.
 - **Stay in charge.** Turn on review, and nothing is pushed until you have seen the changes and pressed Approve and Push.

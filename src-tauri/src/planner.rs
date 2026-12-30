@@ -1,5 +1,6 @@
 //! The Planner: one queue of work, placed by Jira priority (the user can reorder it). Several tickets are
-//! worked on at the same time, up to the "at_once" setting; one ticket never has two jobs running.
+//! worked on at the same time, up to the "at_once" setting, and more when you start them yourself; one ticket never has
+//! two jobs running. A ticket that Jira says is blocked by another waits for it (see `waits`).
 use crate::{accounts, atlassian, bus, db, git, pipelines, threads};
 use crate::db::{data_dir, get_setting, mark_seen};
 use crate::util::*;
@@ -64,22 +65,17 @@ pub fn list() -> Value {
         if s(&j, "status") == "running" {
             j["step"] = os(&j, "thread_id").and_then(|t| db::get("SELECT content FROM messages WHERE thread_id = ?1 AND kind = 'tool_use' AND created_at >= ?2 ORDER BY id DESC LIMIT 1", &[&t, &i(&j, "started_at")]))
                 .and_then(|m| serde_json::from_str(&s(&m, "content")).ok()).unwrap_or(Value::Null);
-        }
+        } else { j["blocked_by"] = Value::Array(crate::waits::on(&j)); }
         j
     }).collect();
-    json!({ "active": active, "recent": recent, "paused": get_setting("planner_paused", "0") == "1", "at_once": at_once() })
+    json!({ "active": active, "recent": recent, "paused": get_setting("planner_paused", "0") == "1", "at_once": at_once(), "most": MOST })
 }
 
-/// How many tickets are worked on at the same time. Until it is chosen: as many as ran before there was a choice, one for
-/// each project up to the earlier setting.
-pub fn at_once() -> usize {
-    let set = get_setting("at_once", "").parse::<usize>().ok();
-    set.unwrap_or_else(|| {
-        let projects = db::get("SELECT COUNT(*) AS n FROM pipelines WHERE enabled = 1", &[]).map(|r| i(&r, "n")).unwrap_or(1).max(1) as usize;
-        projects.min(get_setting("max_parallel_jobs", "3").parse().unwrap_or(3))
-    }).clamp(1, 5)
-}
-pub fn set_at_once(n: i64) { db::set_setting("at_once", &n.clamp(1, 5).to_string()); changed(); kick(); }
+/// Never more tickets than this at the same time, however they were started.
+pub const MOST: usize = 5;
+/// How many tickets start by themselves at the same time: one, until you choose more.
+pub fn at_once() -> usize { get_setting("at_once", "1").parse().unwrap_or(1).clamp(1, MOST) }
+pub fn set_at_once(n: i64) { db::set_setting("at_once", &n.clamp(1, MOST as i64).to_string()); changed(); kick(); }
 
 /// Finished jobs, one page at a time, with search (title, ticket, branch, error) and filters.
 /// WHERE clause (and its arguments) for finished jobs matching the History search and filters.
@@ -232,7 +228,7 @@ fn join_cards() {
         let mut all = card_comments(&k);
         all.extend(card_comments(&w));
         write_card(&k, all);
-        db::run("UPDATE jobs SET position = MIN(position, ?1) WHERE id = ?2", &[&w["position"].as_f64().unwrap_or(f64::MAX), &id]);
+        db::run("UPDATE jobs SET position = MIN(position, ?1), start_now = MAX(start_now, ?2) WHERE id = ?3", &[&w["position"].as_f64().unwrap_or(f64::MAX), &i(&w, "start_now"), &id]);
         db::run("UPDATE inbox SET job_id = ?1 WHERE job_id = ?2", &[&id, &old]);
         db::run("DELETE FROM jobs WHERE id = ?1", &[&old]);
     }
@@ -250,7 +246,7 @@ pub fn enqueue(j: NewJob) -> R<Value> {
         let mut all = card_comments(&w);
         all.extend(tagged(&j.kind, &j.payload, j.url.as_deref()));
         write_card(&w, all);
-        if b(&j.payload, "needs_approval") { db::run("UPDATE jobs SET status = 'pending_approval' WHERE id = ?1", &[&id]); }
+        if b(&j.payload, "needs_approval") { db::run("UPDATE jobs SET status = 'pending_approval', start_now = 0 WHERE id = ?1", &[&id]); }
         changed();
         return Ok(get(&id).unwrap());
     }
@@ -304,6 +300,11 @@ pub fn action(id: &str, action: &str) -> R<()> {
     let waiting = st == "queued" || st == "pending_approval";
     match action {
         "approve" if st == "pending_approval" => { db::run("UPDATE jobs SET status = 'queued' WHERE id = ?1", &[&id]); }
+        // Beside what is running: it doesn't count the tickets, and waits neither for another ticket nor for a paused Planner.
+        "start" if waiting => {
+            if BUSY.lock().unwrap().len() >= MOST { anyhow::bail!("{MOST} tickets are being worked on already. Stop one, or wait until one is done."); }
+            db::run("UPDATE jobs SET status = 'queued', start_now = 1, error = NULL WHERE id = ?1 AND status IN ('queued','pending_approval')", &[&id]);
+        }
         "skip" if waiting || st == "review" => { db::run("UPDATE jobs SET status = 'skipped', finished_at = ?1 WHERE id = ?2", &[&now(), &id]); }
         "cancel" => {
             if st == "running" {
@@ -320,7 +321,7 @@ pub fn action(id: &str, action: &str) -> R<()> {
                 return Ok(());
             }
             let r = j["priority_rank"].as_i64().unwrap_or(3);
-            db::run("UPDATE jobs SET status = 'queued', error = NULL, position = ?1, finished_at = NULL WHERE id = ?2", &[&place(r, id), &id]);
+            db::run("UPDATE jobs SET status = 'queued', error = NULL, position = ?1, finished_at = NULL, start_now = 0 WHERE id = ?2", &[&place(r, id), &id]);
         }
         "top" if waiting => {
             let min = db::get("SELECT MIN(position) AS m FROM jobs WHERE status IN ('queued','pending_approval')", &[]).and_then(|r| r["m"].as_f64()).unwrap_or(1.0);
@@ -328,7 +329,7 @@ pub fn action(id: &str, action: &str) -> R<()> {
         }
         _ => {}
     }
-    if action == "approve" || action == "retry" { join_cards(); }
+    if ["approve", "retry", "start"].contains(&action) { join_cards(); }
     changed();
     kick();
     Ok(())
@@ -345,25 +346,30 @@ pub async fn worker() {
     loop {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(15), WAKE.notified()).await;
         crate::awake::settled().await;
-        if get_setting("planner_paused", "0") == "1" { continue; }
+        let paused = get_setting("planner_paused", "0") == "1";
         let cap = at_once();
-        for job in db::all("SELECT * FROM jobs WHERE status = 'queued' ORDER BY position", &[]) {
+        // What you started yourself comes first.
+        for job in db::all("SELECT * FROM jobs WHERE status = 'queued' ORDER BY start_now DESC, position", &[]) {
+            let mine = b(&job, "start_now");
+            if paused && !mine { break; }
             let Some(pid) = os(&job, "pipeline_id") else { continue };
             let issue = os(&job, "issue_key").unwrap_or(s(&job, "source_key"));
             let ticket = format!("{pid}:{issue}");
             {
                 let busy = BUSY.lock().unwrap();
-                if busy.len() >= cap { break; }
+                if busy.len() >= if mine { MOST } else { cap } { break; }
                 if busy.contains(&ticket) { continue; }
             }
             // Comments you decide on one by one still go to the agent together.
-            if let Some(note) = crate::inbox::hold(&job) {
+            if let Some(note) = crate::inbox::hold(&job).filter(|_| !mine) {
                 if os(&job, "error").as_deref() != Some(note) {
                     db::run("UPDATE jobs SET error = ?1 WHERE id = ?2", &[&note, &s(&job, "id")]);
                     changed();
                 }
                 continue;
             }
+            // Jira says another ticket has to be finished first (the page says which). Others can go first.
+            if !crate::waits::look(&job).await || !crate::waits::on(&job).is_empty() { continue; }
             let chain = pipelines::get(&pid).map(|p| pipelines::chain(&p)).unwrap_or_default();
             // An approved push needs no AI account.
             if approved_trees(&job).is_none() && threads::first_available(&chain).is_none() {
@@ -390,7 +396,8 @@ pub async fn worker() {
             // Cancelled or taken back since the list was read: it doesn't start. Changed since then: it starts as it is now.
             let claimed = {
                 let _cards = CARDS.lock().unwrap();
-                let ok = db::run("UPDATE jobs SET status = 'running', started_at = ?1, error = NULL WHERE id = ?2 AND status = 'queued'", &[&now(), &s(&job, "id")]).0 == 1;
+                // (Reading the links took a moment: paused since then, only what you started yourself still starts.)
+                let ok = (mine || get_setting("planner_paused", "0") != "1") && db::run("UPDATE jobs SET status = 'running', started_at = ?1, error = NULL WHERE id = ?2 AND status = 'queued'", &[&now(), &s(&job, "id")]).0 == 1;
                 get(&s(&job, "id")).filter(|_| ok)
             };
             let Some(job) = claimed else { BUSY.lock().unwrap().remove(&ticket); continue };
