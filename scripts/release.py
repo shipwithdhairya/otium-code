@@ -21,5 +21,5 @@ out = ROOT / "release"
 out.mkdir(exist_ok=True)
 shutil.copyfile(made, out / "Otium-Code-Setup.exe")
 sha = hashlib.sha256((out / "Otium-Code-Setup.exe").read_bytes()).hexdigest()
-(out / "SHA256.txt").write_text(f"{sha}  Otium-Code-Setup.exe\n", encoding="utf-8")
+(out / "SHA256.txt").write_text(f"{sha}  Otium-Code-Setup.exe\n", encoding="utf-8", newline="\n")
 print(made.name, sha)

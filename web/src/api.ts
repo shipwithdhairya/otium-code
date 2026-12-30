@@ -101,6 +101,8 @@ export interface Job {
   step?: { name: string; input: any } | null;
   /** Unfinished tickets that Jira says block this one. */
   blocked_by?: { key: string; summary: string }[];
+  /** Other running tickets that change the same files. */
+  overlaps?: { key: string; files: string[] }[];
   /** You started it yourself, beside what was running. */
   start_now?: number;
 }

@@ -253,8 +253,10 @@ pub async fn send(thread_id: &str, prompt: &str, o: SendOpts) -> R<Turn> {
     let system_note = if notes.is_empty() { None } else { Some(notes.join("\n\n")) };
     let base_prompt = prompt.to_string();
     let is_command = prompt.trim_start().starts_with('/');
+    let same_files = crate::between::note(thread_id);
     let mcp_config = mcp.map(|m| m.0);
     let mut extra_env = ctx.env.clone();
+    extra_env.push(("AGENTDECK_NOTICE".into(), Some(crate::between::notice_file(thread_id).to_string_lossy().to_string())));
     if crate::planner::ticket_of_thread(thread_id).and_then(|(p, _)| crate::pipelines::get(&p)).is_some_and(|p| b(&p, "review_first")) {
         // Git itself sends every push nowhere, which also covers Codex, whose commands the check doesn't see.
         for (k, v) in [("AGENTDECK_NO_PUSH", "1"), ("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "url.file:///waits-for-your-review/.pushInsteadOf"), ("GIT_CONFIG_VALUE_0", "")] { extra_env.push((k.into(), Some(v.into()))); }
@@ -270,9 +272,10 @@ pub async fn send(thread_id: &str, prompt: &str, o: SendOpts) -> R<Turn> {
             let t = get(thread_id).unwrap();
             let can_resume = os(&t, "session_id").is_some() && os(&t, "session_provider").as_deref() == Some(acc_id.as_str());
             let mut full = base_prompt.clone();
+            if let Some(n) = same_files.as_ref().filter(|_| !is_command) { full = format!("{full}\n\n{n}"); }
             if is_command && s(&acc, "provider") == "codex" { full = crate::codex::prompt(&base_prompt, &crate::codex::skills(&acc, &cwd).await); }
             if !can_resume && os(&t, "session_id").is_some() && !is_command {
-                full = format!("You are continuing a conversation that another assistant session started in this same working directory. Inspect the files / git state as needed.\n\n<previous_conversation>\n{}\n</previous_conversation>\n\nNew request:\n{}", transcript(thread_id), base_prompt);
+                full = format!("You are continuing a conversation that another assistant session started in this same working directory. Inspect the files / git state as needed.\n\n<previous_conversation>\n{}\n</previous_conversation>\n\nNew request:\n{}", transcript(thread_id), full);
             }
             if os(&t, "ai_account_id").as_deref() != Some(acc_id.as_str()) {
                 db::run("UPDATE threads SET ai_account_id = ?1 WHERE id = ?2", &[acc_id, &thread_id]);

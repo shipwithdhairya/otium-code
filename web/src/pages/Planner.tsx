@@ -23,6 +23,7 @@ function Tile({ job, step }: { job: Job; step?: Job['step'] }) {
       <div className="row"><span className="key">{job.issue_key ?? m?.[1]}</span>{job.priority && <span className={`pill ${PRIORITY_CLASS[job.priority_rank ?? 3] ?? ''}`} title="Jira priority">{job.priority}</span>}<span className="grow" /><span className="small muted">{timeAgo(job.started_at ?? job.created_at)}</span></div>
       <div className="name">{m?.[2] ?? job.title}</div>
       <div className="now small muted" title={now}><span className="spinner" /><span className={job.note ? '' : 'ellipsis'}>{now}</span></div>
+      {job.overlaps?.map((o) => <div key={o.key} className="small same" title={o.files.join('\n')}>{o.key} is also changing {o.files[0].split('/').pop()}{o.files.length > 1 && ` and ${o.files.length - 1} more`}</div>)}
       <div className="row">
         {job.thread_id && <button className="btn sm ghost" style={{ marginLeft: -8 }} onClick={() => navigate('chat', job.thread_id!)}><Icon name="chat" size={13} />Thread</button>}
         {job.branch && job.pipeline_id && job.issue_key && <button className="btn sm ghost" title="See what this ticket changes" onClick={() => navigate('review', reviewPath(job.pipeline_id!, job.issue_key!))}><Icon name="doc" size={13} />Changes</button>}

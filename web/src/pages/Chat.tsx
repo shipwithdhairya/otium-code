@@ -63,7 +63,7 @@ function toolSummary(input: any): string {
   if (Array.isArray(input)) return input.map((c) => (c?.path ? shortPath(c.path) : '')).filter(Boolean).join(', ');
   const file = input.file_path ?? input.notebook_path ?? (input.command ? undefined : input.path);
   if (file) return shortPath(String(file)) + (input.pattern ? `  ${input.pattern}` : '');
-  return input.command ?? input.pattern ?? input.query ?? input.jql ?? input.cql ?? input.issue_key ?? input.key ?? input.title ?? input.url ?? input.description ?? '';
+  return input.command ?? input.pattern ?? input.query ?? input.jql ?? input.cql ?? input.issue_key ?? input.key ?? (input.ticket && [input.ticket, input.words].filter(Boolean).join('  ')) ?? input.title ?? input.url ?? input.description ?? '';
 }
 /** Bash → Shell, mcp__agentdeck__jira_get_issue → Jira Get Issue, a graphify command → Code Graph. */
 export function toolName(name: string, input: any): string {
@@ -133,6 +133,7 @@ function MessageView({ m, accounts }: { m: Message; accounts: Map<string, AiAcco
   const c = m.content;
   if (m.role === 'user') return <Markdown className="msg-user" text={c.text} />;
   if (m.role === 'error') return <div className="msg-error">{c.text}</div>;
+  if (m.kind === 'info' && c.more) return <details className="msg-tool"><summary><Icon name="doc" size={13} /><span className="grow">{c.text}</span></summary><pre>{c.more}</pre></details>;
   if (m.kind === 'info') return <Markdown className="msg-info" text={c.text} />;
   if (m.kind === 'thinking') return <Markdown className="msg-thinking" text={c.text} />;
   if (m.kind === 'result') {

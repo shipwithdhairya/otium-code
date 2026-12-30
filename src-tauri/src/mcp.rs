@@ -64,7 +64,11 @@ pub fn main() -> bool {
                     Ok(v) => (truncate(&if v.is_string() { v.as_str().unwrap().to_string() } else { serde_json::to_string_pretty(&v).unwrap() }, MAX_OUT), false),
                     Err(e) => (e.to_string(), true),
                 };
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": text }], "isError": is_error } })
+                // Something the agent should know about another ticket goes along with the answer.
+                let told = std::env::var("AGENTDECK_THREAD").ok().and_then(|t| crate::between::take_notice(&crate::between::notice_file(&t)));
+                let mut content = vec![json!({ "type": "text", "text": text })];
+                if let Some(t) = told { content.push(json!({ "type": "text", "text": t })); }
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "content": content, "isError": is_error } })
             }
             m => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Unknown method {m}") } }),
         };
@@ -140,8 +144,9 @@ fn tools(allowed: &[String]) -> Value {
           "body": text("Content, same format as confluence_create_page"), "append": { "type": "boolean", "description": "Add to the end instead of replacing" } }), &["page_id"]),
         w("confluence_add_comment", "Add a comment to a Confluence page.", json!({ "page_id": text("Page id"), "text": text("Comment") }), &["page_id", "text"]),
     ]);
-    if let Some((_, issue)) = ticket() {
+    if let Some((pid, issue)) = ticket() {
         let a = list.as_array_mut().unwrap();
+        a.extend(crate::between::tool(&pid, &issue));
         a.push(json!({ "name": "update_branch",
             "description": format!("Bring {issue}'s branch up to date: merges the latest base branch (or `from`) into it in every repository of the ticket and reports conflicted files. Use it when the user says the pull request has merge conflicts. Works only for repositories whose pull request is approved (conflicts are resolved after approval, so reviewers see the change itself); tell the user if it isn't approved yet. Then resolve the conflicts and call push_ticket."),
             "inputSchema": { "type": "object", "properties": { "from": { "type": "string", "description": "Branch to merge in. Default: each repository's base branch (the PR's target)." } }, "required": [] },
@@ -200,6 +205,10 @@ async fn call(name: &str, args: &Value, allowed: &[String]) -> R<Value> {
         if let Some(f) = opt("from") { if f.starts_with('-') || f.contains("..") || f.contains(' ') { anyhow::bail!("Not a valid branch name"); } }
         return Ok(json!(if name == "update_branch" { crate::planner::update_ticket_branch(&pid, &issue, opt("from")).await? }
             else { crate::planner::push_ticket(&pid, &issue, opt("message"), opt("summary"), crate::review::parse(&opt("pending_decision").unwrap_or_default())).await? }));
+    }
+    if name == "look_up_ticket" {
+        let (pid, issue) = ticket().ok_or_else(|| anyhow::anyhow!("This thread isn't working on a planner ticket"))?;
+        return Ok(json!(crate::between::look_up(&pid, &issue, args)?));
     }
     if name == "record_evidence" {
         let (pid, issue) = ticket().ok_or_else(|| anyhow::anyhow!("This thread isn't working on a planner ticket"))?;

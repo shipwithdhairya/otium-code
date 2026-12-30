@@ -164,6 +164,14 @@ HTTP server or open port, so a web browser can't reach it.
   For each job Otium Code creates an isolated git worktree and branch, then runs the agent through the rule's
   account chain. It then commits, pushes with the repo's git account, opens or updates the PR, and comments the
   link on the Jira ticket. Follow-ups reuse the same branch, PR and conversation.
+- **Tickets that know about each other.** Only within one project, and always as information, never as instructions.
+  - *Same files:* when two running tickets change the same file, the Planner and both threads say so, and both agents are
+    told without being interrupted: Claude with its next command, Codex when it next uses one of the app's tools or starts
+    a turn. The files are compared on your PC every half minute.
+  - *Handover:* a ticket that waited for another one, or starts from its branch, begins with what is known about it: state,
+    pull requests, changed files and its agent's summary. The thread shows exactly what was handed over.
+  - *Look-up:* an agent can search the saved conversation of another ticket (`look_up_ticket`) when it needs a detail. It
+    gets about a page, and the other agent isn't started or disturbed.
 - **Comments.** New comments on tickets Otium Code already worked on, and on the PRs it opened, wait on the Comments
   page. They come one at a time, with the lines of code they are about. **Start Work** sends one to the Planner,
   **No Action** puts it aside, and **Go Back** takes the last decision back (work that has started stays). Nothing

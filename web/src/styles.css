@@ -595,6 +595,7 @@ table.data .num { text-align: right; font-variant-numeric: tabular-nums; white-s
 .tile { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-1); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .tile .key { font-family: var(--mono); font-size: 12px; }
 .tile .name { font-weight: 500; overflow-wrap: anywhere; }
+.tile .same { color: var(--warn); overflow-wrap: anywhere; }
 .tile .now { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .start-here { position: relative; }
 .start-drop { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; font-weight: 600; border: 2px dashed var(--fg-3); border-radius: inherit; background: color-mix(in srgb, var(--bg-3) 97%, transparent); }

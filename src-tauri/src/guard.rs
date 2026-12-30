@@ -28,6 +28,10 @@ pub fn main() -> bool {
         eprintln!("Blocked: {why}. {SAID}. Find another way, or leave it to the user and say so.");
         std::process::exit(2);
     }
+    // Something the agent should know (see `between`) goes along with the command's result. Only Claude Code takes it here.
+    if how == "--guard" { if let Some(t) = std::env::var_os("AGENTDECK_NOTICE").and_then(|f| crate::between::take_notice(std::path::Path::new(&f))) {
+        println!("{}", serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "additionalContext": t } }));
+    } }
     true
 }
 

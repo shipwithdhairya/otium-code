@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 fn work_key(pid: &str, issue: &str) -> String { format!("{pid}:{issue}") }
-fn save(key: &str, kind: &str, data: &Value) {
+pub fn save(key: &str, kind: &str, data: &Value) {
     db::run("INSERT INTO evidence(work_key, kind, data, created_at) VALUES(?1,?2,?3,?4)", &[&key, &kind, &data.to_string(), &now()]);
     bus::invalidate("reviews");
 }

@@ -172,7 +172,7 @@ fn secret_vars(vars: impl Iterator<Item = (String, String)>, allow: &str) -> Env
 fn codex_network(mode: &str, no_push: bool, setting: &str) -> bool { setting == "1" && mode == "auto" && !no_push }
 
 /// Replaces a file in one step: another run reading it gets the old text or the new one, never a part.
-fn write_whole(f: &Path, text: &str) -> std::io::Result<()> {
+pub fn write_whole(f: &Path, text: &str) -> std::io::Result<()> {
     let tmp = f.with_extension(uid("new"));
     std::fs::write(&tmp, text)?;
     // Windows refuses for a moment while someone has the file open.

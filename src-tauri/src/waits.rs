@@ -54,6 +54,16 @@ pub fn on(job: &Value) -> Vec<Value> {
     by.into_iter().filter(|t| !finished(&site, t) && !builds_on(job, &site, t)).collect()
 }
 
+/// Every ticket that Jira says comes before this one, finished or not. Read now if it isn't known (you started it yourself).
+pub async fn blockers(job: &Value) -> Vec<Value> {
+    if let Some(l) = SEEN.lock().unwrap().get(&key(job)).filter(|l| l.known) { return l.by.clone(); }
+    let Some(a) = account(job) else { return vec![] };
+    match tokio::time::timeout(Duration::from_secs(20), atlassian::links(&a, &s(job, "issue_key"))).await {
+        Ok(Ok(all)) => all.into_iter().filter(|l| is_wait(&s(l, "relation"))).collect(),
+        _ => { crate::bus::log("warn", format!("{}: its links in Jira couldn't be read, so it starts without a handover", s(job, "issue_key"))); vec![] }
+    }
+}
+
 const SAME: &str = "pipeline_id IN (SELECT p.id FROM pipelines p JOIN atlassian_accounts a ON a.id = p.atlassian_account_id WHERE a.site_url = ?1) AND issue_key = ?2";
 
 /// Finished: its pull requests are merged; without any, it is done in Jira.
