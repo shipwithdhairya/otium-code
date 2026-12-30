@@ -4,6 +4,9 @@
 private data. Raise the version first, then upload the installer to a new [release](https://github.com/shipwithdhairya/otium-code/releases/new) under that exact name: the
 README's download link points to the newest one.
 
+GitHub can build it too: *Actions*, *Installer*, *Run workflow*. Download the result, try `otium-code.exe` from it, and upload
+`Otium-Code-Setup.exe` and `SHA256.txt` to the release yourself.
+
 That installer is unsigned and doesn't update itself. Both can be added:
 
 ## Once

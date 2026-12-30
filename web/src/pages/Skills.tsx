@@ -118,6 +118,7 @@ export default function Skills() {
   const [page, setPage] = useState(0);
   const [sure, setSure] = useState<{ seen: Group; action: 'allow' | 'aside' } | null>(null);
   const [asking, setAsking] = useState<Target | null>(null);
+  const [moving, setMoving] = useState(false);
   const d = view.data;
   const reviews = useMemo(() => new Map((d?.reviews ?? []).map((r) => [r.digest, r])), [d?.reviews]);
   const name = (id: string) => accounts.data?.find((a) => a.id === id)?.label ?? 'Removed account';
@@ -216,8 +217,8 @@ export default function Skills() {
       </div></div>
       {adding && <Add scan={adding.scan} item={adding.item} review={reviews.get(adding.item.digest)} accounts={accounts.data ?? []} onClose={() => setAdding(null)} />}
       {asking && <Ask target={asking} accounts={accounts.data ?? []} onClose={(done) => { if (done) setShown((o) => ({ ...o, [asking.key]: true })); setAsking(null); }} />}
-      {sure && <Modal title={sure.action === 'allow' ? 'Allow a Blocked Skill?' : 'Set This Skill Aside?'} onClose={() => setSure(null)} footer={<><button className="btn" onClick={() => setSure(null)}>Cancel</button>
-        <button className={`btn ${sure.action === 'allow' ? 'danger' : 'primary'}`} onClick={async () => { await decide(sure.seen, sure.action); setSure(null); }}>{sure.action === 'allow' ? 'Allow This Version' : 'Set Aside'}</button></>}>
+      {sure && <Modal title={sure.action === 'allow' ? 'Allow a Blocked Skill?' : 'Set This Skill Aside?'} onClose={() => setSure(null)} footer={<><button className="btn" disabled={moving} onClick={() => setSure(null)}>Cancel</button>
+        <button className={`btn ${sure.action === 'allow' ? 'danger' : 'primary'}`} disabled={moving} onClick={async () => { setMoving(true); try { await decide(sure.seen, sure.action); } finally { setMoving(false); setSure(null); } }}>{moving ? <><span className="spinner" />{sure.action === 'allow' ? 'Allowing…' : 'Moving…'}</> : sure.action === 'allow' ? 'Allow This Version' : 'Set Aside'}</button></>}>
         <p><b>{sure.seen.name}</b> in {sure.seen.place}{sure.seen.paths.length > 1 && `, all ${sure.seen.paths.length} copies`}</p>
         {sure.action === 'allow' ? <><Report x={sure.seen} /><p>Agents will be able to load it. Only do this if you know why it was blocked and are sure it is a mistake. If any file changes, it is blocked again.</p></>
           : <p>Its folder is moved out of use, to <span className="mono">skills\removed</span> in the app's data folder. Nothing is deleted. If it came from a Git repository, the repository will show it as deleted.</p>}

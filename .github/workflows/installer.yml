@@ -1,0 +1,36 @@
+# Makes the installer on GitHub's computers. Started by hand only; it publishes nothing.
+name: Installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the check for private data reads every commit
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: python scripts/release.py
+      - name: The installer holds the program that was checked
+        shell: pwsh
+        run: |
+          7z e release/Otium-Code-Setup.exe -oinside otium-code.exe -y
+          if ($LASTEXITCODE) { exit 1 }
+          $a = (Get-FileHash inside/otium-code.exe).Hash
+          $b = (Get-FileHash src-tauri/target/release/otium-code.exe).Hash
+          "$a`n$b"
+          if ($a -ne $b) { throw 'The installer holds another program.' }
+          Copy-Item inside/otium-code.exe release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
