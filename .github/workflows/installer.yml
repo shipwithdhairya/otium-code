@@ -19,15 +19,17 @@ jobs:
       - run: npm ci
       - run: python scripts/release.py
       - name: The installer holds the program that was checked
-        shell: pwsh
+        shell: python
         run: |
-          7z e release/Otium-Code-Setup.exe -oinside otium-code.exe -y
-          if ($LASTEXITCODE) { exit 1 }
-          $a = (Get-FileHash inside/otium-code.exe).Hash
-          $b = (Get-FileHash src-tauri/target/release/otium-code.exe).Hash
-          "$a`n$b"
-          if ($a -ne $b) { throw 'The installer holds another program.' }
-          Copy-Item inside/otium-code.exe release/
+          import shutil, subprocess
+          from pathlib import Path
+          subprocess.run(["7z", "e", "release/Otium-Code-Setup.exe", "-oinside", "otium-code.exe", "-y"], check=True)
+          a, b = Path("inside/otium-code.exe").read_bytes(), Path("src-tauri/target/release/otium-code.exe").read_bytes()
+          # Tauri notes in the packed program what it was packed as. Nothing else may differ.
+          mark = b"__TAURI_BUNDLE_TYPE_VAR_"
+          assert b.count(mark + b"UNK") == 1, "Tauri's mark isn't where it was"
+          assert a == b.replace(mark + b"UNK", mark + b"NSS"), f"The installer holds another program: {len(a)} and {len(b)} bytes, {sum(x != y for x, y in zip(a, b))} differ"
+          shutil.copy("inside/otium-code.exe", "release/")
       - uses: actions/upload-artifact@v4
         with:
           name: installer
