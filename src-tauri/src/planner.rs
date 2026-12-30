@@ -335,12 +335,21 @@ pub fn action(id: &str, action: &str) -> R<()> {
     Ok(())
 }
 
-pub fn set_paused(p: bool) { db::set_setting("planner_paused", if p { "1" } else { "0" }); changed(); kick(); }
+pub fn set_paused(p: bool) {
+    db::set_setting("planner_paused", if p { "1" } else { "0" });
+    // Also what you started yourself, if it is still waiting.
+    if p { forget_starts(); }
+    changed();
+    kick();
+}
+/// Starting a job yourself counts once: whatever goes back to the queue, or still waits, starts like any other.
+fn forget_starts() { db::run("UPDATE jobs SET start_now = 0 WHERE start_now = 1", &[]); }
 
 /// Worker loop: wakes every 15 s or when kicked. Starts jobs in queue order while there is room (see
 /// `at_once`), except that a job whose ticket is being worked on, or whose whole AI chain is out of usage, lets the next go first.
 pub async fn worker() {
     db::run("UPDATE jobs SET status = 'queued' WHERE status = 'running'", &[]);
+    forget_starts();
     join_cards();
     threads::recover_interrupted();
     loop {
@@ -397,7 +406,7 @@ pub async fn worker() {
             let claimed = {
                 let _cards = CARDS.lock().unwrap();
                 // (Reading the links took a moment: paused since then, only what you started yourself still starts.)
-                let ok = (mine || get_setting("planner_paused", "0") != "1") && db::run("UPDATE jobs SET status = 'running', started_at = ?1, error = NULL WHERE id = ?2 AND status = 'queued'", &[&now(), &s(&job, "id")]).0 == 1;
+                let ok = (mine || get_setting("planner_paused", "0") != "1") && db::run("UPDATE jobs SET status = 'running', started_at = ?1, error = NULL, start_now = 0 WHERE id = ?2 AND status = 'queued'", &[&now(), &s(&job, "id")]).0 == 1;
                 get(&s(&job, "id")).filter(|_| ok)
             };
             let Some(job) = claimed else { BUSY.lock().unwrap().remove(&ticket); continue };

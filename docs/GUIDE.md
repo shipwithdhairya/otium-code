@@ -150,7 +150,8 @@ HTTP server or open port, so a web browser can't reach it.
   priority), and moves when the priority changes in Jira. *At Once* on the Planner says how many tickets start by
   themselves at the same time (1 to 5; one until you change it), also within one project; each has its own folders, branch
   and thread, and one ticket never has two agents. To work on one more right now, drag it from *Up Next* onto *Now Running*
-  or press *Start Now*, up to five in all, even while the Planner is paused. More at once needs more memory and reaches the
+  or press *Start Now*, up to five in all, even while the Planner is paused.
+  That counts once: if the ticket has to go back to the queue, it waits like the others. More at once needs more memory and reaches the
   usage limit sooner. A ticket that Jira says *is blocked by* another waits until that one is finished: its pull requests
   are merged or, if it has none, it is done in Jira. The row says which ticket it waits for; *Start Anyway* doesn't wait,
   and neither does a ticket whose *From* branch is the other ticket's. Drag to reorder, or use

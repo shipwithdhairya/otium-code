@@ -639,6 +639,17 @@ async fn e2e_waits_and_starts() {
     assert_eq!(is(&seven), "pending_approval");
     planner::action(&seven, "start").unwrap();
     until(seven.clone(), "running").await;
+    // A start counts once, and pausing also holds back one that is still waiting.
+    let flag = |id: &str| crate::util::i(&planner::get(id).unwrap(), "start_now");
+    assert_eq!((flag(&five), flag(&seven)), (0, 0));
+    let eight = add("W-8");
+    db::run("UPDATE jobs SET start_now = 1 WHERE id = ?1", &[&eight]);
+    planner::set_paused(true);
+    until(seven.clone(), "review").await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!((is(&eight).as_str(), flag(&eight)), ("queued", 0));
+    planner::action(&eight, "start").unwrap();
+    until(eight.clone(), "running").await;
     // Without a pull request, Jira decides.
     done.store(true, std::sync::atomic::Ordering::Relaxed);
     db::run("DELETE FROM ticket_prs", &[]);
