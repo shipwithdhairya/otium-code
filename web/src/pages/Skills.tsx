@@ -13,7 +13,7 @@ type Review = { digest: string; account: string; provider: string; verdict: 'fin
 type Target = { name: string; body: Record<string, string>; key: string };
 /** The same skill, unchanged, in several folders of one account is one row. */
 type Group = Seen & { paths: string[] };
-type View = { reviews: Review[]; scans: Scan[]; installs: Install[]; seen: Seen[]; checked_at: number | null };
+type View = { reviews: Review[]; scans: Scan[]; installs: Install[]; seen: Seen[]; checked_at: number | null; on: boolean };
 
 type Overall = 'blocked' | 'danger' | 'look' | 'runs' | 'fine' | 'nothing';
 const OVERALL: Record<Overall, [string, string, string]> = {
@@ -150,7 +150,7 @@ export default function Skills() {
 
   return (
     <div className="page">
-      <div className="page-head"><h1>Skills</h1><span className="sub ellipsis">Checked by Skill Guard</span></div>
+      <div className="page-head"><h1>Skills</h1><span className="sub ellipsis">{d && !d.on ? 'Skill Guard Is Off' : 'Checked by Skill Guard'}</span></div>
       <div className="page-body"><div className="col" style={{ gap: 14 }}>
         <div className="card">
           <div className="card-head"><h2 className="grow">Add a Skill or Plugin</h2></div>

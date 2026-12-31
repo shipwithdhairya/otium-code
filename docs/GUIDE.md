@@ -113,7 +113,8 @@ HTTP server or open port, so a web browser can't reach it.
   (something unusual) and *Runs Code* (hooks, tool servers and the like, common in plugins) need your approval; *No Warnings* is not a promise that it is safe. Plugins are loaded in the app's own runs with
   their files checked each time, and never update themselves. Skills already in your accounts and repositories are
   scanned before each run if they changed, and once a day in full; a blocked one stops the run until you set it aside or
-  allow that exact version. A skill that Claude Code or Codex is using can't be set aside until you close it.
+  allow that exact version. Only files that changed are read again before a run. Skill Guard can be turned off in Settings:
+  skills and plugins are then used without a check, and only a scan you start yourself still runs. A skill that Claude Code or Codex is using can't be set aside until you close it.
   Agents can't install skills themselves (`npx skills add`, `claude plugin install`,
   cloning into a skills folder). More lists of known malware can be put in the data folder's `threats` folder, in the
   format of `src-tauri/threats/leaderboardcoup.json`.

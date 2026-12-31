@@ -225,6 +225,7 @@ pub async fn send(thread_id: &str, prompt: &str, o: SendOpts) -> R<Turn> {
         if chain.is_empty() { anyhow::bail!("Pick an AI account for this thread first"); }
     }
 
+    let sent = now();
     add_message(thread_id, "user", "text", json!({ "text": o.display_text.clone().unwrap_or_else(|| prompt.to_string()) }), None);
     db::run("UPDATE threads SET status = 'running', updated_at = ?1 WHERE id = ?2", &[&now(), &thread_id]);
     emit_thread(thread_id);
@@ -267,6 +268,7 @@ pub async fn send(thread_id: &str, prompt: &str, o: SendOpts) -> R<Turn> {
     }
     db::run("UPDATE threads SET resume_at = NULL, resume_note = NULL WHERE id = ?1", &[&thread_id]);
 
+    if now() - sent > 3000 { bus::log("info", format!("Preparing a message took {:.1} s", (now() - sent) as f64 / 1e3)); }
     let result = async {
         let mut tried: Vec<String> = vec![];
         let mut last = Turn { exhausted: true, res: RunResult { error: Some("No available AI account in the chain".into()), ..Default::default() }, ..Default::default() };

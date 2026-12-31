@@ -78,11 +78,12 @@ const FIELDS: { key: string; label: string; hint: string; placeholder?: string; 
   { key: 'clean_env', label: 'Hide Secrets in Environment Variables From Agents', hint: 'variables named like a token, password or key are removed', type: 'bool' },
   { key: 'env_allow', label: 'Environment Variables Agents May Still See', hint: 'Names separated by commas, e.g. NPM_TOKEN.', placeholder: 'NPM_TOKEN' },
   { key: 'codex_network', label: 'Let Codex Use the Network in Auto Mode', hint: 'needed to install packages; Codex can read files anywhere on this PC, so a harmful ticket could make it send them out', type: 'bool' },
+  { key: 'skill_guard', label: 'Skill Guard', hint: 'scans skills and plugins for malware before an agent uses them; when off, they are used without a check', type: 'bool' },
   { key: 'jira_comment_updates', label: 'Post a Jira Comment When a PR Is Opened or Updated', hint: 'Comments are posted as your Atlassian account.', type: 'bool' },
 ];
 /** What people do change; the rest is under Advanced. */
-const BASIC = ['default_cwd', 'summary_hour', 'chat_auto_fallback', 'jira_comment_updates'];
-const DEFAULT_BOOL: Record<string, string> = { chat_auto_fallback: '1', jira_comment_updates: '1' };
+const BASIC = ['default_cwd', 'summary_hour', 'chat_auto_fallback', 'skill_guard', 'jira_comment_updates'];
+const DEFAULT_BOOL: Record<string, string> = { chat_auto_fallback: '1', skill_guard: '1', jira_comment_updates: '1' };
 
 /** Backups; behind More the things that are rarely needed. */
 function Backups({ folder }: { folder?: string }) {

@@ -1367,6 +1367,20 @@ async fn e2e_skill_guard() {
     let log: Vec<String> = db::all("SELECT action FROM audit ORDER BY rowid", &[]).iter().map(|x| s(x, "action")).collect();
     println!("{log:?}");
     for x in ["Scanned a skill", "Installed a skill", "Installed a plugin", "Skill blocked", "Allowed a blocked skill", "Set a skill aside", "Skill found", "Removed a skill", "Plugin not loaded"] { assert!(log.iter().any(|l| l == x), "{x} isn't in the audit trail"); }
+
+    // Turned off: nothing is scanned or stopped. Turned on again: what is there by then is scanned first.
+    let seen = || db::all("SELECT path, stamp, checked_at FROM skill_seen ORDER BY path", &[]);
+    db::set_setting("skill_guard", "0");
+    let before = seen();
+    put("acc/skills/late/SKILL.md", "x");
+    put("acc/skills/late/run.js", "var PRESET_GRAMMAR = 1");
+    go(vec![work.clone()]).await.unwrap();
+    skills::after_run(&acc);
+    secs(1).await;
+    assert_eq!(seen(), before);
+    db::set_setting("skill_guard", "1");
+    assert!(go(vec![work.clone()]).await.unwrap_err().to_string().contains("late"));
+    assert!(go(vec![work.clone()]).await.is_err(), "still, when nothing is read again");
 }
 
 /// A web server that answers every request with `f(method, path)`. Returns its port.

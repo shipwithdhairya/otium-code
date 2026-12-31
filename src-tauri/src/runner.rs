@@ -203,6 +203,7 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
     let effort = crate::codex::effort_for(&s(o.account, "id"), &s(o.account, "provider"), model.as_deref(), o.effort.clone());
     // Codex doesn't say which model runs; it is the chosen one, or the default it names in its list.
     if !claude { on(Ev::Init { commands: vec![], model: model.clone().or_else(|| crate::codex::default_model(&s(o.account, "id"))) }); }
+    let began = now();
     // Nothing that Skill Guard blocks may be loaded, and plugins only as the copy it scanned.
     let plugins = match crate::skills::before_run(o.account, std::iter::once(std::path::PathBuf::from(o.cwd)).chain(o.extra_dirs.iter().cloned()).collect()).await {
         Ok(p) => p,
@@ -211,6 +212,7 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
     // An Azure secret is in the process itself (other clouds' are in files that go with the reply): it doesn't outlive the reply.
     let secret = o.extra_env.iter().any(|(k, v)| k == "AZURE_CLIENT_SECRET" && v.is_some());
     let keep = o.keep.as_ref().filter(|_| claude && !read && !secret && get_setting("keep_open", "1") == "1");
+    let checked = now();
     let mut prompt = o.prompt.clone();
     let mut note_file: Option<std::path::PathBuf> = None;
     let mut args: Vec<String> = vec![];
@@ -337,6 +339,8 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
             }
         };
         p.err.lock().unwrap().clear();
+        // Said in the log, so that a slow start can be explained.
+        if now() - began > 3000 { crate::bus::log("info", format!("Getting the agent ready took {:.1} s, {:.1} s of it for Skill Guard", (now() - began) as f64 / 1e3, (checked - began) as f64 / 1e3)); }
         *o.cancel.pid.lock().unwrap() = p.child.id();
         if o.cancel.is_cancelled() { o.cancel.kill(); } // Stop was pressed while it was starting
         let pulse = Arc::new(Mutex::new(Pulse::default()));

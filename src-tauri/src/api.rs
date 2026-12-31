@@ -4,7 +4,7 @@ use crate::{accounts, atlassian, bus, cloud, db, git, pipelines, planner, poller
 use crate::util::*;
 use serde_json::{json, Value};
 
-const SETTINGS: &[&str] = &["claude_path", "codex_path", "poll_seconds", "default_limit_minutes", "chat_auto_fallback", "jira_comment_updates", "default_cwd", "usage_threshold", "max_parallel_jobs", "theme", "summary_hour", "clean_env", "env_allow", "codex_network", "setup_done", "secrets_lost"];
+const SETTINGS: &[&str] = &["claude_path", "codex_path", "poll_seconds", "default_limit_minutes", "chat_auto_fallback", "jira_comment_updates", "default_cwd", "usage_threshold", "max_parallel_jobs", "theme", "summary_hour", "clean_env", "env_allow", "codex_network", "skill_guard", "setup_done", "secrets_lost"];
 
 fn ok() -> Value { json!({ "ok": true }) }
 
