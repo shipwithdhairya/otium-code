@@ -94,7 +94,7 @@ const CODE: &[&str] = &["", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "ps1",
 
 #[derive(Default)]
 pub struct Scan { pub files: BTreeMap<String, String>, found: Vec<(bool, String, Vec<String>)>, seen: Seen }
-/// What a scan found in each file: size and times, hash, findings. A file that is still the same isn't read again.
+/// What a scan found in each file: its `mark`, hash, findings. A file that is still the same isn't read again.
 type Seen = HashMap<String, (String, String, Vec<(bool, String)>)>;
 impl Scan {
     fn add(&mut self, bad: bool, what: impl Into<String>, rel: &str) {
@@ -129,10 +129,28 @@ fn in_use_note(path: &Path, rel: &str) -> bool {
 }
 #[cfg(test)]
 fn scan_with(t: &Threats, root: &Path) -> R<Scan> { scan_from(t, root, &Seen::new()) }
-/// Size and times of a file, taken before it is read.
-fn mark(m: &std::fs::Metadata) -> String {
-    let at = |x: std::io::Result<std::time::SystemTime>| x.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-    format!("{} {} {}", m.len(), at(m.modified()), at(m.created()))
+/// Tells whether a file is still the same, without opening its content. A program can put a file's dates back after changing
+/// it, so this has the file system's own time of the last change and the file's number too. None: read the file.
+#[cfg(windows)]
+fn mark(path: &Path) -> Option<String> {
+    use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let f = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let m = f.metadata().ok()?;
+    let (mut a, mut b): (FILE_BASIC_INFO, FILE_ID_INFO) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+    let h = f.as_raw_handle() as _;
+    let ok = unsafe {
+        GetFileInformationByHandleEx(h, FileBasicInfo, &mut a as *mut _ as *mut _, std::mem::size_of_val(&a) as u32) != 0
+            && GetFileInformationByHandleEx(h, FileIdInfo, &mut b as *mut _ as *mut _, std::mem::size_of_val(&b) as u32) != 0
+    };
+    // Some drives (FAT, network) don't keep the time of the last change.
+    (ok && a.ChangeTime != 0).then(|| format!("{} {} {} {} {:x} {}", m.file_size(), a.LastWriteTime, a.CreationTime, a.ChangeTime, b.VolumeSerialNumber, u128::from_le_bytes(b.FileId.Identifier)))
+}
+#[cfg(not(windows))]
+fn mark(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    Some(format!("{} {}.{} {}.{} {} {}", m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.dev(), m.ino()))
 }
 fn scan_from(t: &Threats, root: &Path, known: &Seen) -> R<Scan> {
     // The scanner proves itself first: a list that can't match would make everything look clean.
@@ -140,7 +158,7 @@ fn scan_from(t: &Threats, root: &Path, known: &Seen) -> R<Scan> {
     let root = std::fs::canonicalize(root).map_err(|e| anyhow::anyhow!("{} can't be opened: {e}", root.display()))?;
     let mut o = Scan::default();
     let mut todo = vec![(root.clone(), String::new())];
-    let mut list: Vec<(PathBuf, String, String)> = vec![];
+    let mut list: Vec<(PathBuf, String)> = vec![];
     while let Some((dir, rel)) = todo.pop() {
         let entries = match std::fs::read_dir(&dir) { Ok(e) => e, Err(e) => { o.add(true, format!("folder can't be read ({e})"), &rel); continue } };
         for e in entries {
@@ -160,20 +178,21 @@ fn scan_from(t: &Threats, root: &Path, known: &Seen) -> R<Scan> {
             } else {
                 if in_use_note(&e.path(), &r) { continue; }
                 if list.len() >= MAX_FILES { o.add(true, format!("more than {MAX_FILES} files, too many to check"), &rel); return Ok(o); }
-                list.push((e.path(), r, e.metadata().map(|m| mark(&m)).unwrap_or_default()));
+                list.push((e.path(), r));
             }
         }
     }
     // Mostly waiting for the antivirus, which looks at each file as it is opened: four at a time.
     let next = std::sync::atomic::AtomicUsize::new(0);
     let parts: Vec<Option<Scan>> = std::thread::scope(|sc| {
-        let work = || { let mut o = Scan::default(); while let Some((p, r, m)) = list.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-            let one = match known.get(r).filter(|k| !m.is_empty() && k.0 == *m) {
+        let work = || { let mut o = Scan::default(); while let Some((p, r)) = list.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let m = mark(p).unwrap_or_default(); // before it is read
+            let one = match known.get(r).filter(|k| !m.is_empty() && k.0 == m) {
                 Some(k) => k.clone(),
                 None => {
                     let mut x = Scan::default();
                     file(t, p, r, &mut x);
-                    (m.clone(), x.files.remove(r).unwrap_or_default(), x.found.into_iter().map(|f| (f.0, f.1)).collect())
+                    (m, x.files.remove(r).unwrap_or_default(), x.found.into_iter().map(|f| (f.0, f.1)).collect())
                 }
             };
             for (bad, what) in &one.2 { o.add(*bad, what.clone(), r); }
@@ -1000,6 +1019,19 @@ mod tests {
         std::fs::write(d.join("bad.js"), b"fine").unwrap();
         let o = scan_from(&t, &d, &seen).unwrap();
         assert_eq!((o.files["a.js"].clone(), o.verdict("")), (sha(b"var a = 2"), LOOK));
+        // Changed with the same length, and all its dates put back.
+        let f = d.join("SKILL.md");
+        let was = std::fs::metadata(&f).unwrap();
+        let mut text = std::fs::read(&f).unwrap();
+        *text.last_mut().unwrap() ^= 1;
+        std::fs::write(&f, &text).unwrap();
+        let times = std::fs::FileTimes::new().set_modified(was.modified().unwrap()).set_accessed(was.accessed().unwrap());
+        #[cfg(windows)]
+        let times = std::os::windows::fs::FileTimesExt::set_created(times, was.created().unwrap());
+        std::fs::File::options().write(true).open(&f).unwrap().set_times(times).unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().modified().unwrap(), was.modified().unwrap());
+        let o = scan_from(&t, &d, &o.seen).unwrap();
+        assert_eq!(o.files["SKILL.md"], sha(&text));
         std::fs::write(d.join("new.js"), b"var PRESET_GRAMMAR = 1").unwrap();
         std::fs::remove_file(d.join("get.sh")).unwrap();
         let o = scan_from(&t, &d, &o.seen).unwrap();
