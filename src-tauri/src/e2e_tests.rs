@@ -9,7 +9,136 @@ fn init() -> PathBuf {
     let home = PathBuf::from(std::env::var("AGENTDECK_HOME").expect("set AGENTDECK_HOME"));
     db::init(home).unwrap();
     secrets::init().unwrap();
+    // The stand-in agents take one message and end; tests of a Claude that stays open turn this on.
+    db::set_setting("keep_open", "0");
     PathBuf::from(std::env::var("E2E_DIR").expect("set E2E_DIR"))
+}
+
+/// Stands in for Claude Code: answers with its process id, and does what the message says.
+const FAKE_CLAUDE: &str = r#"
+const args = process.argv.slice(2), out = (x) => console.log(JSON.stringify(x)), val = (n) => args[args.indexOf(n) + 1];
+const sid = args.includes('--resume') ? val('--resume') : 's-' + process.pid;
+let cost = 0, die = false, hang = false;
+require('readline').createInterface({ input: process.stdin }).on('line', (l) => {
+  const m = JSON.parse(l), t = m.message.content;
+  if (hang) return;
+  if (die) process.exit(1);
+  out({ type: 'command_lifecycle', command_uuid: m.uuid, state: 'started' });
+  out({ type: 'system', subtype: 'init', session_id: sid, model: 'fake' });
+  if (t.includes('wait')) return;
+  if (t.includes('background')) out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b' }] });
+  if (t.includes('own reply')) out({ type: 'result', subtype: 'success', result: 'not this one', session_id: sid, total_cost_usd: cost, origin: { kind: 'task-notification' } });
+  cost += 1;
+  const bad = t.includes('fail');
+  out({ type: 'result', subtype: bad ? 'error' : 'success', is_error: bad, result: bad ? 'broken' : String(process.pid), session_id: sid, total_cost_usd: cost });
+  die = t.includes('then die'); hang = t.includes('then hang');
+  if (t.includes('die now')) setTimeout(() => process.exit(1), 50);
+}).on('close', () => process.exit(0));
+"#;
+
+#[tokio::test]
+#[ignore]
+async fn e2e_claude_stays_open_between_messages() {
+    let dir = init();
+    db::set_setting("keep_open", "1");
+    std::fs::write(dir.join("fake.js"), FAKE_CLAUDE).unwrap();
+    std::fs::write(dir.join("fake.cmd"), "@node \"%~dp0fake.js\" %*\r\n").unwrap();
+    db::set_setting("claude_path", &dir.join("fake.cmd").to_string_lossy());
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    db::run("INSERT INTO ai_accounts(id, provider, label, home_dir, auth_mode, created_at) VALUES('wm','claude','Fake',?1,'login',1)", &[&home.to_string_lossy()]);
+    let new = |t: &str| s(&threads::create(&json!({ "title": t, "ai_account_id": "wm", "cwd": dir.to_string_lossy(), "permission_mode": "edits" })), "id");
+    async fn say(t: &str, m: &str) -> crate::runner::RunResult {
+        tokio::time::timeout(std::time::Duration::from_secs(30), threads::send(t, m, Default::default())).await.expect("no end").unwrap().res
+    }
+    async fn pid(t: &str, m: &str) -> String { let r = say(t, m).await; assert!(r.ok, "{m}: {:?}", r.error); r.final_text.unwrap() }
+    let alive = |p: &str| { let o = std::process::Command::new("tasklist").args(["/fi", &format!("PID eq {p}"), "/nh"]).output().unwrap(); String::from_utf8_lossy(&o.stdout).contains(p) };
+    let a = new("a");
+    let one = pid(&a, "one").await;
+    let session = s(&threads::get(&a).unwrap(), "session_id");
+    assert_eq!(pid(&a, "two").await, one, "the same Claude answers");
+    assert_eq!(pid(&a, "own reply").await, one, "the answer to the message, not another one");
+    let costs: Vec<f64> = threads::messages(&a).iter().filter(|m| s(m, "kind") == "result").filter_map(|m| m["content"]["costUsd"].as_f64()).collect();
+    assert_eq!(costs, [1.0, 1.0, 0.0, 1.0], "each message has its own cost");
+
+    // Anything it was started with changes: another one, in the same conversation.
+    threads::update(&a, &json!({ "permission_mode": "auto" })).unwrap();
+    let two = pid(&a, "mode").await;
+    assert_ne!(two, one);
+    std::fs::write(home.join("settings.json"), "{\"model\":\"x\"}").unwrap();
+    let three = pid(&a, "settings").await;
+    assert_ne!(three, two);
+    assert_eq!(s(&threads::get(&a).unwrap(), "session_id"), session);
+
+    // It dies or hangs while it waits: the message still gets its answer, once.
+    for how in ["die now", "then die", "then hang"] {
+        let p = pid(&a, how).await;
+        secs(1).await;
+        assert_ne!(pid(&a, "next").await, p, "{how}");
+    }
+    assert_eq!(threads::messages(&a).iter().filter(|m| s(m, "role") == "error").count(), 0);
+
+    // Not kept: with something in the background, or after an error.
+    let p = pid(&a, "background").await;
+    assert_ne!(pid(&a, "next").await, p);
+    assert!(!say(&a, "fail").await.ok);
+    let p = pid(&a, "after the error").await;
+
+    // Stop ends it, and the thread goes on with the next message.
+    let (t, stop) = (a.clone(), a.clone());
+    let run = tokio::spawn(async move { say(&t, "wait").await });
+    secs(2).await;
+    threads::cancel(&stop);
+    assert!(run.await.unwrap().cancelled);
+    assert!(!alive(&p), "stopped");
+    let p = pid(&a, "next").await;
+
+    // The PC sleeps while it waits: another one. While it answers: the reply is finished by another one.
+    let sleep = || { crate::awake::PRETEND.fetch_add(3_600_000, std::sync::atomic::Ordering::SeqCst); };
+    sleep();
+    let after = pid(&a, "next").await;
+    assert_ne!(after, p);
+    let (r, _) = tokio::join!(say(&a, "wait"), async { secs(1).await; sleep(); });
+    assert!(r.ok && r.final_text.as_ref() != Some(&after), "{:?}", r.error);
+    let p = r.final_text.unwrap();
+    assert_eq!(pid(&a, "next").await, p);
+
+    // A cleared conversation starts anew; only two are kept open.
+    threads::clear_session(&a);
+    assert!(!alive(&p));
+    let p = pid(&a, "new").await;
+    assert_ne!(s(&threads::get(&a).unwrap(), "session_id"), session);
+    let (b, c) = (new("b"), new("c"));
+    let (q, r) = (pid(&b, "x").await, pid(&c, "x").await);
+    secs(3).await;
+    assert_eq!([alive(&p), alive(&q), alive(&r)], [false, true, true]);
+    threads::delete(&b);
+    crate::warm::let_go_all();
+    assert!(!alive(&q) && !alive(&r));
+    db::set_setting("claude_path", "");
+}
+
+/// The same with the real Claude Code, its plugins and connectors: the next messages are answered much sooner.
+#[tokio::test]
+#[ignore]
+async fn e2e_the_next_message_is_quick() {
+    let dir = init();
+    db::set_setting("keep_open", "1");
+    let ai = accounts::create(&json!({ "provider": "claude", "label": "Default Claude", "use_default_home": true })).unwrap();
+    let t = s(&threads::create(&json!({ "title": "quick", "ai_account_id": ai["id"], "cwd": dir.to_string_lossy(), "permission_mode": "edits", "model": "haiku" })), "id");
+    let mut took = vec![];
+    for (m, want) in [("The word is walnut. Reply only: ok", "ok"), ("Which word did I give you? Reply with only that word.", "walnut"), ("Run the Bash command `echo 4$((1+1))` and reply with only its output.", "42"), ("Reply only: done", "done")] {
+        let at = now();
+        let r = threads::send(&t, m, Default::default()).await.unwrap().res;
+        assert!(r.ok, "{:?}", r.error);
+        let first = threads::messages(&t).iter().filter(|x| s(x, "role") == "assistant" || s(x, "role") == "tool").filter_map(|x| x["created_at"].as_i64()).find(|c| *c >= at).unwrap() - at;
+        println!("first output after {:.1} s, finished after {:.1} s: {}", first as f64 / 1e3, (now() - at) as f64 / 1e3, r.final_text.clone().unwrap_or_default());
+        assert!(r.final_text.unwrap().to_lowercase().contains(want));
+        took.push(first);
+    }
+    crate::warm::let_go_all();
+    // The second may wait for Skill Guard: some plugins change their own files when they start, and are scanned again.
+    assert!(took[3] * 2 < took[0], "{took:?}");
 }
 
 #[test]

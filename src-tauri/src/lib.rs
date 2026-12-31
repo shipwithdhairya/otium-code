@@ -32,6 +32,7 @@ mod review;
 mod util;
 mod between;
 mod waits;
+mod warm;
 #[cfg(test)]
 mod e2e_tests;
 

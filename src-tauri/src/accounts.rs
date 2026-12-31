@@ -125,11 +125,13 @@ pub fn update(id: &str, p: &Value) -> R<()> {
     let model = if has(p, "model") { os(p, "model") } else { os(&a, "model") };
     let secret = os(p, "secret").map(|x| encrypt(&x)).or(os(&a, "secret"));
     db::run("UPDATE ai_accounts SET label=?1, auth_mode=?2, model=?3, secret=?4 WHERE id=?5", &[&label, &mode, &model, &secret, &id]);
+    crate::warm::let_go_all(); // none may go on with the old sign-in
     changed();
     Ok(())
 }
 
 pub fn delete(id: &str) {
+    crate::warm::let_go_all();
     db::run("DELETE FROM skill_installs WHERE account_id = ?1", &[&id]);
     db::run("DELETE FROM ai_accounts WHERE id = ?1", &[&id]);
     for p in db::all("SELECT id, ai_chain FROM pipelines", &[]) {

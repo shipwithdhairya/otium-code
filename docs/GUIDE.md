@@ -55,6 +55,9 @@ HTTP server or open port, so a web browser can't reach it.
 - **Automatic resume.** A chat stopped by a usage limit continues when the limit resets. A chat cut off because Otium Code
   closed continues on the next start. Planner jobs wait for an account and restart after a crash. Press Stop or send a
   message to cancel a pending resume.
+- **Quick follow-ups.** Claude Code stays open for 10 minutes after a reply, so your next message in that thread doesn't wait
+  for its plugins and connectors to load again. At most two stay open (about 500 MB each), and none when memory is short.
+  A new one starts, in the same conversation, after Stop, an error, or a change to its settings, model, plugins or account.
 - **Sleep.** Windows isn't allowed to go to sleep by itself while an agent works. If you put the PC to sleep or close the
   lid, work continues after it wakes and is back online: an agent that is still alive carries on, and one that lost its
   connection or stays silent is started again in the same conversation. Time asleep doesn't count towards time limits.

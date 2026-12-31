@@ -66,6 +66,7 @@ pub fn update(id: &str, p: &Value) -> R<()> {
 
 /// Forget the agent's conversation (like /clear): the next message starts a fresh session. History stays visible.
 pub fn clear_session(id: &str) {
+    crate::warm::let_go(id);
     db::run("UPDATE threads SET session_id = NULL, session_provider = NULL WHERE id = ?1", &[&id]);
     add_message(id, "system", "info", json!({ "text": "Context cleared. The next message starts a new conversation." }), None);
     emit_thread(id);
@@ -73,6 +74,7 @@ pub fn clear_session(id: &str) {
 
 pub fn delete(id: &str) {
     cancel(id);
+    crate::warm::let_go(id);
     db::run("DELETE FROM messages WHERE thread_id = ?1", &[&id]);
     db::run("DELETE FROM threads WHERE id = ?1", &[&id]);
     bus::invalidate("threads");
@@ -292,7 +294,7 @@ pub async fn send(thread_id: &str, prompt: &str, o: SendOpts) -> R<Turn> {
                 account: &acc, cwd: &cwd, prompt: full.clone(),
                 session_id: session.clone(),
                 permission_mode: s(&t, "permission_mode"), extra_env: extra_env.clone(), mcp_config: mcp_config.clone(),
-                model: crate::codex::model_for(&t, &s(&acc, "provider")), effort: os(&t, "effort"), system_note: system_note.clone(), scratch: Some(scratch.clone()), extra_dirs: extra_dirs.clone(), cancel: cancel.clone(),
+                model: crate::codex::model_for(&t, &s(&acc, "provider")), effort: os(&t, "effort"), system_note: system_note.clone(), scratch: Some(scratch.clone()), extra_dirs: extra_dirs.clone(), cancel: cancel.clone(), keep: Some(thread_id),
             }, |e| persist(&tid, &aid, e)).await;
             if !res.slept { break res; }
             let Some(res) = awake_again(res, &cancel).await else { break stopped() };
@@ -351,7 +353,7 @@ pub async fn read_only(tid: &str, acc: &Value, cwd: &str, prompt: String, extra_
     emit_thread(tid);
     let (t, aid) = (tid.to_string(), s(acc, "id"));
     let res = loop {
-        let res = runner::run(RunOpts { account: acc, cwd, prompt: prompt.clone(), session_id: None, permission_mode: "read".into(), extra_env: vec![], mcp_config: None, model: None, effort: None, system_note: None, scratch: None, extra_dirs: extra_dirs.clone(), cancel: cancel.clone() },
+        let res = runner::run(RunOpts { account: acc, cwd, prompt: prompt.clone(), session_id: None, permission_mode: "read".into(), extra_env: vec![], mcp_config: None, model: None, effort: None, system_note: None, scratch: None, extra_dirs: extra_dirs.clone(), cancel: cancel.clone(), keep: None },
         |e| if matches!(e, Ev::Quota(_) | Ev::Result { .. }) { persist(&t, &aid, e) }).await;
         if !res.slept { break res; }
         if awake_again(res, &cancel).await.is_none() { break stopped(); }

@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use crate::warm;
 
 pub enum Ev {
     Session(String),
@@ -56,6 +56,8 @@ impl Cancel {
 /// How long an agent may stay silent after the PC woke up: normally, and while a command or tool of its own is running
 /// (the longest an agent lets a command run is 10 minutes).
 const QUIET: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 90 });
+/// How soon a Claude that was kept open must say something about a new message.
+const ANSWERS: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 20 });
 const QUIET_TOOL: Duration = Duration::from_secs(if cfg!(test) { 20 } else { 15 * 60 });
 
 /// What a run is doing, for telling after a wake-up whether it is still alive.
@@ -126,7 +128,9 @@ fn stringify(v: &Value) -> String {
 }
 
 #[derive(Default)]
-struct St { session_id: Option<String>, final_text: Option<String>, is_error: bool, errors: Vec<String>, limit_hit: bool, limit_reset: Option<i64> }
+struct St { session_id: Option<String>, final_text: Option<String>, is_error: bool, errors: Vec<String>, limit_hit: bool, limit_reset: Option<i64>,
+    /// The process's cost so far, and its commands and helpers still running in the background.
+    spent: f64, background: usize }
 
 pub struct RunOpts<'a> {
     pub account: &'a Value,
@@ -146,6 +150,8 @@ pub struct RunOpts<'a> {
     /// More folders the agent may work in besides its working directory (a ticket's folder and worktrees).
     pub extra_dirs: Vec<std::path::PathBuf>,
     pub cancel: Arc<Cancel>,
+    /// The thread to keep Claude open for between messages (see `warm`).
+    pub keep: Option<&'a str>,
 }
 
 /// Destructive commands blocked in every mode, on top of the deny / auto-mode rules in Claude's own settings.json files.
@@ -200,13 +206,18 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
     // Nothing that Skill Guard blocks may be loaded, and plugins only as the copy it scanned.
     let plugins = match crate::skills::before_run(o.account, std::iter::once(std::path::PathBuf::from(o.cwd)).chain(o.extra_dirs.iter().cloned()).collect()).await {
         Ok(p) => p,
-        Err(e) => return not_started(e.to_string(), &mut on),
+        Err(e) => { if let Some(t) = o.keep { warm::let_go(t); } return not_started(e.to_string(), &mut on) }
     };
+    let keep = o.keep.filter(|_| claude && !read && get_setting("keep_open", "1") == "1");
     let mut prompt = o.prompt.clone();
     let mut note_file: Option<std::path::PathBuf> = None;
     let mut args: Vec<String> = vec![];
+    // Differs from message to message without making it another Claude.
+    let mut once: Vec<String> = vec![];
+    let mut settings_file = None;
     if claude {
         args.extend(["-p", "--output-format", "stream-json", "--verbose"].map(String::from));
+        if keep.is_some() { args.extend(["--input-format", "stream-json", "--replay-user-messages"].map(String::from)); }
         // edits: change files only · auto: Claude's auto mode (runs commands, its safety checks + your settings.json rules decide) · full: no checks
         let mode = match o.permission_mode.as_str() { "full" => "bypassPermissions", "auto" => "auto", "read" | "none" => "dontAsk", _ => "acceptEdits" };
         args.extend(["--permission-mode".into(), mode.into()]);
@@ -228,10 +239,11 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
         // Written only when it changed: another run may be reading it.
         if std::fs::read_to_string(&f).ok().as_deref() != Some(&text) { if let Err(e) = write_whole(&f, &text) { return not_started(format!("Couldn't write the safety settings: {e}"), &mut on); } }
         args.extend(["--settings".into(), f.to_string_lossy().to_string()]);
+        settings_file = Some(f);
         args.push("--disallowedTools".into());
         for c in BLOCKED { args.push(format!("Bash({c}:*)")); args.push(format!("PowerShell({c}:*)")); }
         if let Some(m) = &model { args.extend(["--model".into(), m.clone()]); }
-        if let Some(sid) = &o.session_id { args.extend(["--resume".into(), sid.clone()]); }
+        if let Some(sid) = &o.session_id { once.extend(["--resume".into(), sid.clone()]); }
         if let Some(e) = &effort { args.extend(["--effort".into(), e.clone()]); }
         if !read { for p in &plugins { args.extend(["--plugin-dir".into(), p.to_string_lossy().to_string()]); } }
         if let Some(d) = &o.scratch { args.extend(["--add-dir".into(), d.to_string_lossy().to_string()]); }
@@ -239,7 +251,7 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
         if let Some(note) = &o.system_note {
             let f = crate::db::data_dir().join("mcp").join(format!("note-{}.txt", uid("")));
             if std::fs::create_dir_all(f.parent().unwrap()).is_ok() && std::fs::write(&f, note).is_ok() {
-                args.extend(["--append-system-prompt-file".into(), f.to_string_lossy().to_string()]);
+                once.extend(["--append-system-prompt-file".into(), f.to_string_lossy().to_string()]);
                 note_file = Some(f);
             }
         }
@@ -301,50 +313,87 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
     env.extend(account_env(o.account));
     env.extend(o.extra_env.clone());
 
-    let mut cmd = proc::command(&exe, &args, &env, Some(Path::new(o.cwd)));
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let sig = keep.map(|_| warm::signature(o.account, o.cwd, &args, &env, &[settings_file, o.mcp_config.clone()], o.system_note.as_deref())).unwrap_or_default();
+    let mut open = keep.and_then(|t| warm::take(t, &sig, o.session_id.as_deref()));
+    args.splice(0..0, once);
     let _busy = crate::awake::Busy::new();
     let asleep = crate::awake::asleep();
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return not_started(format!("Failed to start {exe}: {e}"), &mut on),
+    let mut st;
+    let (status, stderr_text) = loop {
+        let again = open.is_some();
+        let mut p = match open.take() {
+            Some(p) => p,
+            None => {
+                let mut cmd = proc::command(&exe, &args, &env, Some(Path::new(o.cwd)));
+                cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                match cmd.spawn() {
+                    Ok(c) => warm::Proc::of(c),
+                    Err(e) => return not_started(format!("Failed to start {exe}: {e}"), &mut on),
+                }
+            }
+        };
+        p.err.lock().unwrap().clear();
+        *o.cancel.pid.lock().unwrap() = p.child.id();
+        if o.cancel.is_cancelled() { o.cancel.kill(); } // Stop was pressed while it was starting
+        let pulse = Arc::new(Mutex::new(Pulse::default()));
+        let reviver = tokio::spawn(revive(pulse.clone(), o.cancel.clone()));
+        let _reviver = Aborts(reviver.abort_handle());
+        st = St { session_id: o.session_id.clone(), spent: p.spent, ..Default::default() };
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut input = p.stdin.take().map(|si| warm::write(si, if keep.is_some() { warm::message(&id, &prompt) } else { prompt.clone() }));
+        // Without `keep`, the end of its input is what tells the agent to begin.
+        if keep.is_none() { if let Some(t) = input.take() { tokio::spawn(async move { drop(t.await); }); } }
+        let (mut begun, mut stays, mut heard) = (false, false, false);
+        loop {
+            // One that was open answers at once that it has the message. If not, it hangs.
+            let raw = if again && !heard {
+                match tokio::time::timeout(ANSWERS, p.lines.recv()).await { Ok(x) => x, Err(_) => { o.cancel.kill(); None } }
+            } else { p.lines.recv().await };
+            let Some(raw) = raw else { break };
+            heard = true;
+            let line = decode(&raw);
+            let l = line.trim();
+            if l.is_empty() { continue; }
+            if !l.starts_with('{') { if LIMIT_RE.is_match(l) { st.errors.push(l.to_string()); } continue; }
+            let Ok(j) = serde_json::from_str::<Value>(l) else { continue };
+            pulse.lock().unwrap().beat(&j);
+            if claude { on_claude(&j, &mut st, &mut on) } else { on_codex(&j, &mut st, &mut on) }
+            if keep.is_none() { continue; }
+            begun |= j["uuid"] == id.as_str() || (j["command_uuid"] == id.as_str() && j["state"] == "started");
+            // The reply to this message, not one Claude gave by itself because something in the background had ended.
+            if !begun || j["type"] != "result" || j["origin"]["kind"] == "task-notification" { continue; }
+            let si = match input.take() { Some(t) => t.await.ok().flatten(), None => None };
+            // Something in the background ends with the reply, as it always did; so does a Claude that had an error.
+            stays = si.is_some() && !st.is_error && !st.limit_hit && st.background == 0 && !o.cancel.is_cancelled();
+            if stays { p.stdin = si; break; }
+        }
+        reviver.abort();
+        // From here on, Stop has nothing left to stop.
+        *o.cancel.pid.lock().unwrap() = None;
+        if stays && o.cancel.is_cancelled() {
+            stays = false;
+            p.stdin = None;
+            if let Some(pid) = p.child.id() { proc::kill_tree(pid); }
+        }
+        if stays {
+            p.spent = st.spent;
+            let text = tail(&decode(&p.err.lock().unwrap()), 50_000);
+            match (keep, st.session_id.clone()) { (Some(t), Some(sid)) => warm::keep(t, sig, sid, p), _ => p.stop() }
+            break (Some(0), text);
+        }
+        drop(input);
+        let status = p.child.wait().await.ok().and_then(|s| s.code());
+        // It had ended or hung while it waited, and never saw the message: a new one gets it.
+        if again && !begun && !o.cancel.is_cancelled() { continue; }
+        let _ = p.err_task.await;
+        let text = tail(&decode(&p.err.lock().unwrap()), 50_000);
+        break (status, text);
     };
-    *o.cancel.pid.lock().unwrap() = child.id();
-    if o.cancel.is_cancelled() { o.cancel.kill(); } // Stop was pressed while it was starting
-    let pulse = Arc::new(Mutex::new(Pulse::default()));
-    let reviver = tokio::spawn(revive(pulse.clone(), o.cancel.clone()));
-    let _reviver = Aborts(reviver.abort_handle());
-    if let Some(mut si) = child.stdin.take() {
-        let p = prompt.clone();
-        tokio::spawn(async move { let _ = si.write_all(p.as_bytes()).await; drop(si); });
-    }
-    let mut stderr = child.stderr.take().unwrap();
-    // Read bytes and decode leniently: one bad byte must not end (or hide) the rest of the run's output.
-    let err_task = tokio::spawn(async move { let mut buf = vec![]; let _ = stderr.read_to_end(&mut buf).await; tail(&decode(&buf), 50_000) });
-
-    let mut st = St { session_id: o.session_id.clone(), ..Default::default() };
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    let mut raw = vec![];
-    loop {
-        raw.clear();
-        match reader.read_until(b'\n', &mut raw).await { Ok(0) | Err(_) => break, Ok(_) => {} }
-        let line = decode(&raw);
-        let l = line.trim();
-        if l.is_empty() { continue; }
-        if !l.starts_with('{') { if LIMIT_RE.is_match(l) { st.errors.push(l.to_string()); } continue; }
-        let Ok(j) = serde_json::from_str::<Value>(l) else { continue };
-        pulse.lock().unwrap().beat(&j);
-        if claude { on_claude(&j, &mut st, &mut on) } else { on_codex(&j, &mut st, &mut on) }
-    }
-    let status = child.wait().await.ok();
-    reviver.abort();
-    *o.cancel.pid.lock().unwrap() = None;
     if let Some(f) = note_file { let _ = std::fs::remove_file(f); }
-    let stderr_text = err_task.await.unwrap_or_default();
     // Codex names a refused command only here.
     if !claude { for l in stderr_text.lines() { if let Some((_, why)) = l.split_once("Command blocked by PreToolUse hook: ") { on(Ev::ToolResult { output: why.trim().into(), is_error: true, id: None }); } } }
     let cancelled = o.cancel.is_cancelled();
-    let code = status.and_then(|s| s.code()).unwrap_or(-1);
+    let code = status.unwrap_or(-1);
     let mut all_err = st.errors.clone();
     if !stderr_text.trim().is_empty() { all_err.push(stderr_text.trim().to_string()); }
     let err_text = all_err.join("\n");
@@ -376,6 +425,7 @@ fn on_claude(j: &Value, st: &mut St, on: &mut impl FnMut(Ev)) {
                 let commands = j["slash_commands"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 on(Ev::Init { commands, model: os(j, "model") });
             }
+            if j["subtype"] == "background_tasks_changed" { st.background = j["tasks"].as_array().map_or(0, |a| a.len()); }
             if j["subtype"] == "api_error" { st.errors.push(stringify(&j["error"])); }
         }
         "assistant" => {
@@ -400,7 +450,9 @@ fn on_claude(j: &Value, st: &mut St, on: &mut impl FnMut(Ev)) {
             st.final_text = j["result"].as_str().map(String::from);
             st.is_error = b(j, "is_error") || j["subtype"].as_str().map(|x| x != "success").unwrap_or(false);
             if st.is_error { st.errors.push(stringify(if j["result"].is_null() { &j["subtype"] } else { &j["result"] })); }
-            on(Ev::Result { cost: j["total_cost_usd"].as_f64(), usage: j["usage"].clone(), is_error: st.is_error });
+            // The sum since the process started; a message costs what was added.
+            let cost = j["total_cost_usd"].as_f64().map(|t| { let c = if t >= st.spent { t - st.spent } else { t }; st.spent = t; c });
+            on(Ev::Result { cost, usage: j["usage"].clone(), is_error: st.is_error });
         }
         "rate_limit_event" => {
             let info = &j["rate_limit_info"];

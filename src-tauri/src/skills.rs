@@ -465,6 +465,7 @@ fn set_aside(path: &Path) -> R<PathBuf> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if !path.is_dir() { anyhow::bail!("It is no longer there."); }
+    crate::warm::let_go_all(); // one that only waits must not hold the folder
     let to = home().join("removed").join(format!("{}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), uid("")));
     std::fs::create_dir_all(&to)?;
     let dest = to.join(path.file_name().unwrap_or_default());
@@ -603,7 +604,7 @@ Answer with only this JSON in a ```json block:
     let cancel = std::sync::Arc::new(crate::runner::Cancel::default());
     let stop = cancel.clone();
     let clock = tokio::spawn(async move { crate::awake::pause(std::time::Duration::from_secs(300)).await; stop.cancel(); });
-    let res = crate::runner::run(crate::runner::RunOpts { account: &acc, cwd: &cwd, prompt, session_id: None, permission_mode: "none".into(), extra_env: vec![], mcp_config: None, model: None, effort: None, system_note: None, scratch: None, extra_dirs: vec![], cancel }, |_| {}).await;
+    let res = crate::runner::run(crate::runner::RunOpts { account: &acc, cwd: &cwd, prompt, session_id: None, permission_mode: "none".into(), extra_env: vec![], mcp_config: None, model: None, effort: None, system_note: None, scratch: None, extra_dirs: vec![], cancel, keep: None }, |_| {}).await;
     clock.abort();
     let _ = std::fs::remove_dir_all(&folder); // made above
     if res.cancelled { anyhow::bail!("The review took longer than 5 minutes and was stopped."); }
