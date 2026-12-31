@@ -6,6 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -27,15 +28,30 @@ pub struct Proc {
     pub err_task: JoinHandle<()>,
     /// What it has cost since it was started: Claude reports the sum, not each message.
     pub spent: f64,
+    /// It waits for a message, so anything it starts on would go unseen.
+    idle: Arc<AtomicBool>,
+}
+/// Claude began something: a turn of its own, or work in the background.
+fn acts(line: &[u8]) -> bool {
+    let Ok(j) = serde_json::from_slice::<Value>(line) else { return false };
+    match j["type"].as_str().unwrap_or("") {
+        "assistant" | "user" | "result" => true,
+        "system" => j["subtype"] == "init" || (j["subtype"] == "background_tasks_changed" && j["tasks"].as_array().is_some_and(|t| !t.is_empty())),
+        _ => false,
+    }
 }
 impl Proc {
     pub fn of(mut child: Child) -> Proc {
         let (tx, lines) = unbounded_channel();
         let mut out = BufReader::new(child.stdout.take().unwrap());
+        let (idle, pid) = (Arc::new(AtomicBool::new(false)), child.id());
+        let waits = idle.clone();
         tokio::spawn(async move {
             loop {
                 let mut raw = vec![];
                 match out.read_until(b'\n', &mut raw).await { Ok(0) | Err(_) => break, Ok(_) => {} }
+                // Nobody would see what it does, and Stop has nothing to stop: it ends here.
+                if waits.load(SeqCst) && acts(&raw) { if let Some(p) = pid { crate::proc::kill_tree(p); } }
                 if tx.send(raw).is_err() { break; }
             }
         });
@@ -50,7 +66,7 @@ impl Proc {
                 if e.len() > 400_000 { let cut = e.len() - 200_000; e.drain(..cut); }
             }
         });
-        Proc { stdin: child.stdin.take(), child, lines, err, err_task, spent: 0.0 }
+        Proc { stdin: child.stdin.take(), child, lines, err, err_task, spent: 0.0, idle }
     }
     /// Lets it end by itself, as it does after its last message, and stops it if it doesn't.
     fn close(mut self) {
@@ -64,42 +80,57 @@ impl Proc {
     /// Nothing happened since its last reply: it runs, and hasn't started on something by itself.
     fn quiet(&mut self) -> bool {
         while let Ok(l) = self.lines.try_recv() {
-            let kind = serde_json::from_slice::<Value>(&l).map(|j| s(&j, "type")).unwrap_or_default();
-            if ["assistant", "user", "result"].contains(&kind.as_str()) { return false; }
+            if acts(&l) { return false; }
         }
         !self.lines.is_closed() && matches!(self.child.try_wait(), Ok(None))
     }
 }
 
 struct Waiting { no: String, sig: String, session: String, asleep: i64, since: Duration, proc: Proc }
-static WAITING: Mutex<Option<HashMap<String, Waiting>>> = Mutex::new(None);
-fn with<T>(f: impl FnOnce(&mut HashMap<String, Waiting>) -> T) -> T {
-    f(WAITING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+/// `all` and `one` count the times everything, or one thread's, was let go: a reply that began before that isn't kept.
+#[derive(Default)]
+struct Room { waiting: HashMap<String, Waiting>, all: u64, one: HashMap<String, u64> }
+static ROOM: Mutex<Option<Room>> = Mutex::new(None);
+fn room<T>(f: impl FnOnce(&mut Room) -> T) -> T { f(ROOM.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Room::default)) }
+fn with<T>(f: impl FnOnce(&mut HashMap<String, Waiting>) -> T) -> T { room(|r| f(&mut r.waiting)) }
+
+/// Whose Claude may be kept, and since when. Taken before the account and settings of a run are read.
+#[derive(Clone)]
+pub struct Keep { thread: String, all: u64, one: u64 }
+impl Keep {
+    pub fn of(thread: &str) -> Keep { room(|r| Keep { thread: thread.into(), all: r.all, one: r.one.get(thread).copied().unwrap_or(0) }) }
 }
 
 /// The thread's open Claude, if it still fits. One that doesn't is closed.
-pub fn take(thread: &str, sig: &str, session: Option<&str>) -> Option<Proc> {
-    let mut w = with(|m| m.remove(thread))?;
+pub fn take(k: &Keep, sig: &str, session: Option<&str>) -> Option<Proc> {
+    let mut w = with(|m| m.remove(&k.thread))?;
+    w.proc.idle.store(false, SeqCst);
     if w.sig == sig && Some(w.session.as_str()) == session && !crate::awake::slept(w.asleep) && w.proc.quiet() { return Some(w.proc); }
     w.proc.close();
     None
 }
 
 /// Keeps it for the thread's next message.
-pub fn keep(thread: &str, sig: String, session: String, proc: Proc) {
+pub fn keep(k: &Keep, sig: String, session: String, mut proc: Proc) {
     if free_mb() < FREE_MB { proc.close(); return; }
+    // From here its own output is watched; what came before is looked at now.
+    proc.idle.store(true, SeqCst);
+    if !proc.quiet() { proc.stop(); return; }
     let no = uid("");
     let w = Waiting { no: no.clone(), sig, session, asleep: crate::awake::asleep(), since: crate::awake::clock(), proc };
-    let gone = with(|m| {
-        let mut gone: Vec<Waiting> = m.insert(thread.to_string(), w).into_iter().collect();
+    let gone = room(|r| {
+        // Let go while it replied, e.g. because the sign-in changed.
+        if r.all != k.all || r.one.get(&k.thread).copied().unwrap_or(0) != k.one { return Err(w); }
+        let m = &mut r.waiting;
+        let mut gone: Vec<Waiting> = m.insert(k.thread.clone(), w).into_iter().collect();
         while m.len() > MOST {
             let Some(k) = m.iter().min_by_key(|(_, w)| w.since).map(|(k, _)| k.clone()) else { break };
             gone.extend(m.remove(&k));
         }
-        gone
+        Ok(gone)
     });
-    for w in gone { w.proc.close(); }
-    let thread = thread.to_string();
+    match gone { Ok(l) => for w in l { w.proc.close(); }, Err(w) => { w.proc.stop(); return; } }
+    let thread = k.thread.clone();
     tokio::spawn(async move {
         crate::awake::pause(IDLE).await;
         let w = with(|m| if m.get(&thread).is_some_and(|w| w.no == no) { m.remove(&thread) } else { None });
@@ -108,10 +139,13 @@ pub fn keep(thread: &str, sig: String, session: String, proc: Proc) {
 }
 
 /// Stops the one this thread keeps open.
-pub fn let_go(thread: &str) { if let Some(w) = with(|m| m.remove(thread)) { w.proc.stop(); } }
-/// Stops all that wait, e.g. because they hold files that are about to change. Replies in progress go on.
+pub fn let_go(thread: &str) {
+    let w = room(|r| { *r.one.entry(thread.into()).or_default() += 1; r.waiting.remove(thread) });
+    if let Some(w) = w { w.proc.stop(); }
+}
+/// Stops all that wait, e.g. because they hold files that are about to change. Replies in progress go on, but aren't kept.
 pub fn let_go_all() {
-    let all: Vec<Waiting> = with(|m| m.drain().map(|(_, w)| w).collect());
+    let all: Vec<Waiting> = room(|r| { r.all += 1; r.waiting.drain().map(|(_, w)| w).collect() });
     for w in all { w.proc.stop(); }
 }
 

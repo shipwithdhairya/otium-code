@@ -151,7 +151,7 @@ pub struct RunOpts<'a> {
     pub extra_dirs: Vec<std::path::PathBuf>,
     pub cancel: Arc<Cancel>,
     /// The thread to keep Claude open for between messages (see `warm`).
-    pub keep: Option<&'a str>,
+    pub keep: Option<warm::Keep>,
 }
 
 /// Destructive commands blocked in every mode, on top of the deny / auto-mode rules in Claude's own settings.json files.
@@ -206,9 +206,11 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
     // Nothing that Skill Guard blocks may be loaded, and plugins only as the copy it scanned.
     let plugins = match crate::skills::before_run(o.account, std::iter::once(std::path::PathBuf::from(o.cwd)).chain(o.extra_dirs.iter().cloned()).collect()).await {
         Ok(p) => p,
-        Err(e) => { if let Some(t) = o.keep { warm::let_go(t); } return not_started(e.to_string(), &mut on) }
+        Err(e) => { if let Some(k) = &o.keep { drop(warm::take(k, "", None)); } return not_started(e.to_string(), &mut on) }
     };
-    let keep = o.keep.filter(|_| claude && !read && get_setting("keep_open", "1") == "1");
+    // An Azure secret is in the process itself (other clouds' are in files that go with the reply): it doesn't outlive the reply.
+    let secret = o.extra_env.iter().any(|(k, v)| k == "AZURE_CLIENT_SECRET" && v.is_some());
+    let keep = o.keep.as_ref().filter(|_| claude && !read && !secret && get_setting("keep_open", "1") == "1");
     let mut prompt = o.prompt.clone();
     let mut note_file: Option<std::path::PathBuf> = None;
     let mut args: Vec<String> = vec![];
@@ -241,6 +243,8 @@ pub async fn run(o: RunOpts<'_>, mut on: impl FnMut(Ev) + Send) -> RunResult {
         args.extend(["--settings".into(), f.to_string_lossy().to_string()]);
         settings_file = Some(f);
         args.push("--disallowedTools".into());
+        // Plans of its own would come up when nobody is looking.
+        if keep.is_some() { args.extend(["CronCreate", "ScheduleWakeup"].map(String::from)); }
         for c in BLOCKED { args.push(format!("Bash({c}:*)")); args.push(format!("PowerShell({c}:*)")); }
         if let Some(m) = &model { args.extend(["--model".into(), m.clone()]); }
         if let Some(sid) = &o.session_id { once.extend(["--resume".into(), sid.clone()]); }

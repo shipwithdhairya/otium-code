@@ -131,9 +131,9 @@ pub fn update(id: &str, p: &Value) -> R<()> {
 }
 
 pub fn delete(id: &str) {
-    crate::warm::let_go_all();
     db::run("DELETE FROM skill_installs WHERE account_id = ?1", &[&id]);
     db::run("DELETE FROM ai_accounts WHERE id = ?1", &[&id]);
+    crate::warm::let_go_all();
     for p in db::all("SELECT id, ai_chain FROM pipelines", &[]) {
         let chain: Vec<String> = ids(&s(&p, "ai_chain")).into_iter().filter(|x| x != id).collect();
         db::run("UPDATE pipelines SET ai_chain = ?1 WHERE id = ?2", &[&serde_json::to_string(&chain).unwrap(), &s(&p, "id")]);

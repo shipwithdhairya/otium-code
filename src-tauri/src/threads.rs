@@ -60,6 +60,8 @@ pub fn update(id: &str, p: &Value) -> R<()> {
     }
     db::run("UPDATE threads SET title=?1, ai_account_id=?2, cwd=?3, permission_mode=?4, updated_at=?5 WHERE id=?6", &[&title, &acc, &cwd, &perm, &now(), &id]);
     if p["cloud_ids"].is_array() { db::run("UPDATE threads SET cloud_ids = ?1 WHERE id = ?2", &[&p["cloud_ids"].to_string(), &id]); }
+    // One started with the old rights, account, folder or clouds doesn't stay.
+    if ["permission_mode", "ai_account_id", "cwd", "cloud_ids"].iter().any(|k| has(p, k)) { crate::warm::let_go(id); }
     emit_thread(id);
     Ok(())
 }
@@ -74,7 +76,6 @@ pub fn clear_session(id: &str) {
 
 pub fn delete(id: &str) {
     cancel(id);
-    crate::warm::let_go(id);
     db::run("DELETE FROM messages WHERE thread_id = ?1", &[&id]);
     db::run("DELETE FROM threads WHERE id = ?1", &[&id]);
     bus::invalidate("threads");
@@ -112,6 +113,7 @@ fn show_push_notes(thread_id: &str) {
 pub fn cancel(id: &str) {
     db::run("UPDATE threads SET resume_at = NULL, resume_note = NULL WHERE id = ?1", &[&id]); // Stop also cancels any pending auto-resume
     if let Some(c) = RUNNING.lock().unwrap().get(id) { c.cancel(); }
+    crate::warm::let_go(id);
 }
 
 /// The agent is replying in this thread right now.
@@ -269,6 +271,7 @@ pub async fn send(thread_id: &str, prompt: &str, o: SendOpts) -> R<Turn> {
         let mut tried: Vec<String> = vec![];
         let mut last = Turn { exhausted: true, res: RunResult { error: Some("No available AI account in the chain".into()), ..Default::default() }, ..Default::default() };
         for acc_id in &chain {
+            let keep = crate::warm::Keep::of(thread_id);
             let Some(acc) = accounts::get(acc_id) else { continue };
             if let Some(why) = accounts::unavailable_reason(&acc) { tried.push(format!("{} ({why})", s(&acc, "label"))); continue; }
             let t = get(thread_id).unwrap();
@@ -294,7 +297,7 @@ pub async fn send(thread_id: &str, prompt: &str, o: SendOpts) -> R<Turn> {
                 account: &acc, cwd: &cwd, prompt: full.clone(),
                 session_id: session.clone(),
                 permission_mode: s(&t, "permission_mode"), extra_env: extra_env.clone(), mcp_config: mcp_config.clone(),
-                model: crate::codex::model_for(&t, &s(&acc, "provider")), effort: os(&t, "effort"), system_note: system_note.clone(), scratch: Some(scratch.clone()), extra_dirs: extra_dirs.clone(), cancel: cancel.clone(), keep: Some(thread_id),
+                model: crate::codex::model_for(&t, &s(&acc, "provider")), effort: os(&t, "effort"), system_note: system_note.clone(), scratch: Some(scratch.clone()), extra_dirs: extra_dirs.clone(), cancel: cancel.clone(), keep: Some(keep.clone()),
             }, |e| persist(&tid, &aid, e)).await;
             if !res.slept { break res; }
             let Some(res) = awake_again(res, &cancel).await else { break stopped() };

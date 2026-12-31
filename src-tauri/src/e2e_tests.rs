@@ -19,6 +19,8 @@ const FAKE_CLAUDE: &str = r#"
 const args = process.argv.slice(2), out = (x) => console.log(JSON.stringify(x)), val = (n) => args[args.indexOf(n) + 1];
 const sid = args.includes('--resume') ? val('--resume') : 's-' + process.pid;
 let cost = 0, die = false, hang = false;
+// Not kept open: one message as plain text, and it ends.
+if (!args.includes('--input-format')) { require('fs').readFileSync(0); out({ type: 'result', subtype: 'success', result: 'once ' + process.pid, session_id: sid, total_cost_usd: 1 }); process.exit(0); }
 require('readline').createInterface({ input: process.stdin }).on('line', (l) => {
   const m = JSON.parse(l), t = m.message.content;
   if (hang) return;
@@ -26,12 +28,14 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
   out({ type: 'command_lifecycle', command_uuid: m.uuid, state: 'started' });
   out({ type: 'system', subtype: 'init', session_id: sid, model: 'fake' });
   if (t.includes('wait')) return;
+  if (t.includes('slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
   if (t.includes('background')) out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b' }] });
   if (t.includes('own reply')) out({ type: 'result', subtype: 'success', result: 'not this one', session_id: sid, total_cost_usd: cost, origin: { kind: 'task-notification' } });
   cost += 1;
   const bad = t.includes('fail');
   out({ type: 'result', subtype: bad ? 'error' : 'success', is_error: bad, result: bad ? 'broken' : String(process.pid), session_id: sid, total_cost_usd: cost });
   die = t.includes('then die'); hang = t.includes('then hang');
+  if (t.includes('plan')) setTimeout(() => out({ type: 'system', subtype: 'init', session_id: sid }), 1500);
   if (t.includes('die now')) setTimeout(() => process.exit(1), 50);
 }).on('close', () => process.exit(0));
 "#;
@@ -77,6 +81,33 @@ async fn e2e_claude_stays_open_between_messages() {
         assert_ne!(pid(&a, "next").await, p, "{how}");
     }
     assert_eq!(threads::messages(&a).iter().filter(|m| s(m, "role") == "error").count(), 0);
+
+    // It starts on something by itself while it waits: ended at once.
+    let p = pid(&a, "plan").await;
+    assert!(alive(&p));
+    secs(4).await;
+    assert!(!alive(&p), "nobody would see what it does");
+    // Stop, other rights or another cloud end one that waits; so does an account that changes, also during a reply.
+    for n in 0..4 {
+        let p = pid(&a, "next").await;
+        assert!(alive(&p));
+        match n {
+            0 => threads::cancel(&a),
+            1 => threads::update(&a, &json!({ "permission_mode": "edits" })).unwrap(),
+            2 => threads::update(&a, &json!({ "cloud_ids": [] })).unwrap(),
+            _ => accounts::update("wm", &json!({ "label": "Fake" })).unwrap(),
+        }
+        assert!(!alive(&p), "{n}");
+    }
+    let (r, _) = tokio::join!(say(&a, "slow"), async { secs(2).await; accounts::update("wm", &json!({ "label": "Fake" })).unwrap(); });
+    assert!(r.ok);
+    secs(1).await;
+    assert!(!alive(&r.final_text.unwrap()), "began with the old sign-in");
+    // A secret in its environment doesn't outlive the reply.
+    let az = s(&cloud::create(&json!({ "provider": "azure", "label": "az", "mode": "sp", "secret_value": { "clientId": "i", "clientSecret": "x", "tenantId": "t" } })), "id");
+    threads::update(&a, &json!({ "cloud_ids": [az] })).unwrap();
+    assert!(pid(&a, "with a secret").await.starts_with("once "));
+    threads::update(&a, &json!({ "cloud_ids": [] })).unwrap();
 
     // Not kept: with something in the background, or after an error.
     let p = pid(&a, "background").await;

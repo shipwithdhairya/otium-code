@@ -37,12 +37,14 @@ pub fn update(id: &str, p: &Value) -> R<()> {
     }
     if has(p, "allow_writes") { db::run("UPDATE cloud_accounts SET allow_writes = ?1 WHERE id = ?2", &[&(b(p, "allow_writes") as i64), &id]); }
     if p["secret_value"].is_object() { db::run("UPDATE cloud_accounts SET secret = ?1 WHERE id = ?2", &[&encrypt(&p["secret_value"].to_string()), &id]); }
+    crate::warm::let_go_all();
     changed();
     Ok(())
 }
 
 pub fn delete(id: &str) {
     db::run("DELETE FROM cloud_accounts WHERE id = ?1", &[&id]);
+    crate::warm::let_go_all();
     for t in ["repos", "threads"] {
         for r in db::all(&format!("SELECT id, cloud_ids FROM {t}"), &[]) {
             let list = ids(&s(&r, "cloud_ids"));
