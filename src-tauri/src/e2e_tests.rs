@@ -12,6 +12,19 @@ fn init() -> PathBuf {
     PathBuf::from(std::env::var("E2E_DIR").expect("set E2E_DIR"))
 }
 
+#[test]
+#[ignore]
+fn e2e_a_new_git_token_replaces_only_the_token() {
+    init();
+    let g = git::create_account(&json!({ "provider": "bitbucket", "label": "bb", "api_user": "alex@example.com", "token": "old", "author_name": "Alex Morgan", "author_email": "alex@example.com" }));
+    let id = s(&g, "id");
+    git::update_account(&id, &json!({ "token": " new\n" })).unwrap();
+    let after = git::get_account(&id).unwrap();
+    assert_eq!(secrets::decrypt(&s(&after, "secret")), "new");
+    assert_eq!(git::public(&after), g, "everything else stays");
+    git::delete_account(&id);
+}
+
 #[tokio::test]
 #[ignore]
 async fn e2e_planner_pr_comment_job() {

@@ -296,14 +296,22 @@ function AtlassianCard({ a }: { a: AtlassianAccount }) {
 }
 
 function GitCard({ g }: { g: GitAccount }) {
+  const [token, setToken] = useState('');
+  const test = async () => { const r = await act(() => post(`/git-accounts/${g.id}/test`)); if (r) toast(r.detail); };
+  // The new token is tried straight away, so a wrong one shows here and not in the middle of a ticket.
+  const save = async () => { if (await act(() => put(`/git-accounts/${g.id}`, { token }), 'Token updated')) { setToken(''); await test(); } };
   return (
     <div className="card">
       <div className="card-head"><Icon name="git" color="var(--git)" /><h2 className="grow ellipsis">{g.label}</h2><span className="pill">{PROVIDER[g.provider] ?? g.provider}</span></div>
       <div className="card-body col">
         <div className="small muted">{g.api_user ? `${g.api_user}` : `Signs in as ${g.git_user}`}{g.base_url ? ` · ${g.base_url}` : ''}</div>
         {g.author_email && <div className="small muted">Commits as {g.author_name} &lt;{g.author_email}&gt;</div>}
+        <More title="Replace API Token"><div className="row">
+          <input type="password" className="grow" placeholder="New API Token" aria-label="New API Token" value={token} onChange={(e) => setToken(e.target.value)} />
+          <button className="btn sm" disabled={!token.trim()} onClick={save}>Save</button>
+        </div></More>
         <div className="row">
-          <button className="btn sm" onClick={async () => { const r = await act(() => post(`/git-accounts/${g.id}/test`)); if (r) toast(r.detail); }}>Test</button>
+          <button className="btn sm" onClick={test}>Test</button>
           <span className="grow" />
           <button className="btn sm ghost danger" onClick={() => confirm(`Remove ${g.label}?`) && act(() => del(`/git-accounts/${g.id}`))}><Icon name="trash" size={13} /></button>
         </div>
